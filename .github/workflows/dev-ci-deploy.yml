@@ -67,6 +67,11 @@ jobs:
         run: composer test:ci
       - name: Verify DEV receiver build identity guard
         run: python3 tools/deploy/test_github_dev_receiver.py
+      - name: Verify QR print agent and A4 PDF generation
+        run: |
+          python3 -m venv "$RUNNER_TEMP/inbound-qr-agent"
+          "$RUNNER_TEMP/inbound-qr-agent/bin/pip" install -r tools/printing/requirements.txt
+          "$RUNNER_TEMP/inbound-qr-agent/bin/python" tools/printing/test_inbound_qr_agent.py
       - name: Run critical tests against disposable PostgreSQL
         shell: bash
         run: |

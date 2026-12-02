@@ -7,6 +7,7 @@ import re
 import sqlite3
 import subprocess
 import tempfile
+from contextlib import closing
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -152,7 +153,7 @@ class PrintHandler(BaseHTTPRequestHandler):
 
         digest = sha256(json.dumps(body["label"], sort_keys=True).encode() + queue.encode()).hexdigest()
         try:
-            with sqlite3.connect(self.server.state) as db:
+            with closing(sqlite3.connect(self.server.state)) as db, db:
                 claimed = db.execute("INSERT OR IGNORE INTO jobs VALUES (?, ?, 'PENDING')", (job, digest)).rowcount
                 previous = db.execute("SELECT digest, status FROM jobs WHERE id = ?", (job,)).fetchone()
             if not claimed:
@@ -166,7 +167,7 @@ class PrintHandler(BaseHTTPRequestHandler):
                 path = Path(directory) / "inbound-qr.pdf"
                 render_pdf(path, columns, rows, pages)
                 submit(queue, path, self.server.sumatra)
-            with sqlite3.connect(self.server.state) as db:
+            with closing(sqlite3.connect(self.server.state)) as db, db:
                 db.execute("UPDATE jobs SET status = 'ACCEPTED' WHERE id = ?", (job,))
         except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
             self.log_error("Job %s could not be confirmed (%s)", job, type(error).__name__)
@@ -192,7 +193,7 @@ def main():
         parser.error("Provide a JSON object mapping WMS printer codes to local queue names")
     if os.name == "nt" and not args.sumatra:
         parser.error("Provide --sumatra on Windows")
-    with sqlite3.connect(args.state) as db:
+    with closing(sqlite3.connect(args.state)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, digest TEXT NOT NULL, status TEXT NOT NULL)")
     with ThreadingHTTPServer((args.bind, args.port), PrintHandler) as server:
         server.authorization = f"Bearer {token}".encode()
