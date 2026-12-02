@@ -500,6 +500,8 @@ class CurrentBaselineOperationsController extends Controller
                     new OA\Property(property: 'agent_code', type: 'string', maxLength: 120, nullable: true, example: 'AGENT-HN1-01'),
                     new OA\Property(property: 'agent_endpoint', type: 'string', format: 'uri', maxLength: 500, example: 'http://192.168.1.50:9100/print'),
                     new OA\Property(property: 'label_size', type: 'string', maxLength: 80, nullable: true, example: '100x150mm'),
+                    new OA\Property(property: 'supports_inbound_qr_a4', type: 'boolean', example: false),
+                    new OA\Property(property: 'inbound_qr_agent_endpoint', type: 'string', nullable: true),
                     new OA\Property(property: 'status', type: 'string', enum: ['ACTIVE', 'INACTIVE'], nullable: true, example: 'ACTIVE'),
                 ]
             )
@@ -519,6 +521,8 @@ class CurrentBaselineOperationsController extends Controller
             'agent_code' => ['nullable', 'string', 'max:120'],
             'agent_endpoint' => ['required', 'url', 'max:500'],
             'label_size' => ['nullable', 'string', 'max:80'],
+            'supports_inbound_qr_a4' => ['sometimes', 'boolean'],
+            'inbound_qr_agent_endpoint' => ['sometimes', 'nullable', 'url:http,https', 'max:500'],
             'status' => ['nullable', 'in:ACTIVE,INACTIVE'],
         ]);
 
@@ -530,6 +534,8 @@ class CurrentBaselineOperationsController extends Controller
             'agent_code' => $validated['agent_code'] ?? null,
             'agent_endpoint' => $validated['agent_endpoint'],
             'label_size' => $validated['label_size'] ?? null,
+            'supports_inbound_qr_a4' => $validated['supports_inbound_qr_a4'] ?? false,
+            'inbound_qr_agent_endpoint' => $validated['inbound_qr_agent_endpoint'] ?? null,
             'status' => $validated['status'] ?? 'ACTIVE',
             'created_at' => now(),
             'created_by' => $this->actorId(),
@@ -557,6 +563,8 @@ class CurrentBaselineOperationsController extends Controller
                 new OA\Property(property: 'agent_code', type: 'string', maxLength: 120, nullable: true, example: 'AGENT-HN1-01'),
                 new OA\Property(property: 'agent_endpoint', type: 'string', format: 'uri', maxLength: 500, example: 'http://192.168.1.50:9100/print'),
                 new OA\Property(property: 'label_size', type: 'string', maxLength: 80, nullable: true, example: '100x150mm'),
+                new OA\Property(property: 'supports_inbound_qr_a4', type: 'boolean', example: false),
+                new OA\Property(property: 'inbound_qr_agent_endpoint', type: 'string', nullable: true),
                 new OA\Property(property: 'status', type: 'string', enum: ['ACTIVE', 'INACTIVE', 'UNHEALTHY'], example: 'ACTIVE'),
             ])
         ),
@@ -575,6 +583,8 @@ class CurrentBaselineOperationsController extends Controller
             'agent_code' => ['nullable', 'string', 'max:120'],
             'agent_endpoint' => ['sometimes', 'url', 'max:500'],
             'label_size' => ['nullable', 'string', 'max:80'],
+            'supports_inbound_qr_a4' => ['sometimes', 'boolean'],
+            'inbound_qr_agent_endpoint' => ['sometimes', 'nullable', 'url:http,https', 'max:500'],
             'status' => ['sometimes', 'in:ACTIVE,INACTIVE,UNHEALTHY'],
         ]);
         if ($validated === []) {

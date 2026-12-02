@@ -30,6 +30,7 @@ use Modules\Warehouse\Http\Controllers\DocumentStatusHistoryController;
 use Modules\Warehouse\Http\Controllers\ImportBatchController;
 use Modules\Warehouse\Http\Controllers\InboundDocumentController;
 use Modules\Warehouse\Http\Controllers\InboundSkuInfoController;
+use Modules\Warehouse\Http\Controllers\InboundQrLabelController;
 use Modules\Warehouse\Http\Controllers\InventoryBalanceController;
 use Modules\Warehouse\Http\Controllers\ItemInstanceController;
 use Modules\Warehouse\Http\Controllers\MiniAppComponentIssueStagingController;
@@ -112,6 +113,14 @@ Route::prefix('v1')->group(function (): void {
         // scope_ref của actor, nên không thay thế được guard này.
         Route::get('inbound-documents', [InboundDocumentController::class, 'index'])
             ->middleware(['permission:inbound.view', EnforceInboundWarehouseScope::class]);
+        Route::prefix('inbound-qr-labels')->middleware('permission:inbound.view')->group(function (): void {
+            Route::get('/', [InboundQrLabelController::class, 'index']);
+            Route::get('skus', [InboundQrLabelController::class, 'skus'])->middleware('permission:inbound.create|inbound.scan');
+            Route::post('/', [InboundQrLabelController::class, 'store'])->middleware('permission:inbound.create|inbound.scan');
+            Route::get('printers', [InboundQrLabelController::class, 'printers'])->middleware('permission:label.print');
+            Route::post('print-jobs', [InboundQrLabelController::class, 'print'])->middleware('permission:label.print');
+            Route::post('print-jobs/{jobId}/confirm', [InboundQrLabelController::class, 'confirm'])->whereUuid('jobId')->middleware('permission:label.print');
+        });
         Route::post('inbound-documents', [CurrentBaselineDocumentController::class, 'storeInbound'])
             ->middleware(['permission:inbound.create', EnforceInboundWarehouseScope::class, EnsureCanonicalInboundWarehouse::class]);
         Route::get('inbound-documents/{id}', [InboundDocumentController::class, 'show'])
