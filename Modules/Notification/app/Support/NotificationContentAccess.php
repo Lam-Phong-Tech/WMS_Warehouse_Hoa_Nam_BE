@@ -3,6 +3,7 @@
 namespace Modules\Notification\Support;
 
 use Modules\Auth\Models\User;
+use Modules\Notification\Delivery\SafePushReference;
 use Modules\Notification\Models\Notification;
 
 /**
@@ -24,13 +25,20 @@ final class NotificationContentAccess
             return false;
         }
 
+        $payload = is_array($notification->payload) ? $notification->payload : [];
+        if (array_key_exists('test_readback_context', $payload)) {
+            $reference = SafePushReference::read($notification);
+
+            return SafePushReference::readbackContext($notification) !== null
+                && $reference !== null && SafePushReference::permits($user, $reference);
+        }
+
         $permissions = self::requiredPermissions((string) $notification->event_key);
         if ($permissions === []) {
             // Account/role/security notifications are owned by the recipient.
             return true;
         }
 
-        $payload = is_array($notification->payload) ? $notification->payload : [];
         $warehouseId = is_string($payload['warehouse_id'] ?? null) && $payload['warehouse_id'] !== ''
             ? $payload['warehouse_id']
             : null;

@@ -15,6 +15,7 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Modules\Auth\Support\WarehouseContext;
+use Modules\Warehouse\Http\Controllers\LookupScanSessionController;
 use Modules\Warehouse\Services\AttachmentUploadReceipts;
 use Modules\Warehouse\Services\P19ComponentCommand;
 use Symfony\Component\HttpFoundation\Response;
@@ -71,7 +72,10 @@ final class P14ShiftOwnerFence
                 $p19Owner = $request->header(P19ComponentCommand::HEADER) === P19ComponentCommand::CONTRACT
                     && isset(P19ComponentCommand::ROUTES[$request->route()?->uri() ?? ''])
                     && $request->hasHeader('Idempotency-Key');
-                $nativeOwnerReplay = $p18Upload || $p03Handoff || $p05Standalone || $p09Owner || $p19Owner;
+                $lookupOwner = $request->isMethod('POST') && $request->route()?->uri() === 'api/v1/mini-app/scan-sessions/lookup'
+                    && $request->header('X-Lookup-Scan-Contract') === LookupScanSessionController::CONTRACT
+                    && $request->hasHeader('Idempotency-Key');
+                $nativeOwnerReplay = $p18Upload || $p03Handoff || $p05Standalone || $p09Owner || $p19Owner || $lookupOwner;
                 $nfcHash = $request->isMethod('PATCH') && $request->is('api/v1/mini-app/items/*/nfc')
                     ? IdempotencyStore::requestHash($request) : null;
                 $existing = DB::table('p14_shift_operations')->where('shift_id', $id)->where('request_id', $requestId)->first();
@@ -99,9 +103,11 @@ final class P14ShiftOwnerFence
                 $uploadProof = P14ShiftOwnerEvidence::p18($request, $body, $shift, $response->getStatusCode());
                 $warrantyProof = $p09Owner && $response->getStatusCode() !== 202
                     ? P14ShiftOwnerEvidence::p09($request, $body, $shift, $response->getStatusCode()) : null;
+                $lookupProof = $lookupOwner ? P14ShiftOwnerEvidence::lookup($request, $body, $shift, $response->getStatusCode()) : null;
                 if (($response->getStatusCode() < 200 || $response->getStatusCode() >= 300)
                     && ($uploadProof['native_outcome'] ?? null) !== 'REJECTED'
-                    && ($warrantyProof['native_outcome'] ?? null) !== 'FAILED') {
+                    && ($warrantyProof['native_outcome'] ?? null) !== 'FAILED'
+                    && ($lookupProof['native_outcome'] ?? null) !== 'REJECTED') {
                     throw new HttpResponseException($response);
                 }
                 $kind = match ($request->method().' '.$request->path()) {
@@ -119,7 +125,7 @@ final class P14ShiftOwnerFence
                 if ($response->getStatusCode() === 202) {
                     $kind = 'PENDING_OWNER_RESULT';
                 } else {
-                    $proof = $uploadProof ?? $warrantyProof ?? P14ShiftOwnerEvidence::p03($request, $body, $shift)
+                    $proof = $uploadProof ?? $warrantyProof ?? $lookupProof ?? P14ShiftOwnerEvidence::p03($request, $body, $shift)
                         ?? P14ShiftOwnerEvidence::nfc($request, $body, $shift, $nfcHash)
                         ?? P14ShiftOwnerEvidence::p19($request, $body, $shift);
                     if ($proof !== null) {

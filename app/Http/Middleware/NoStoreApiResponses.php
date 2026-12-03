@@ -49,7 +49,7 @@ class NoStoreApiResponses
     private static function mergeVary(Response $response, array $values): void
     {
         $tokens = [];
-        $current = (string) $response->headers->get('Vary', '');
+        $current = implode(', ', $response->headers->all('vary'));
         foreach ([$current, ...$values] as $value) {
             foreach (preg_split('/\s*,\s*/', $value, -1, PREG_SPLIT_NO_EMPTY) ?: [] as $token) {
                 $key = strtolower($token);

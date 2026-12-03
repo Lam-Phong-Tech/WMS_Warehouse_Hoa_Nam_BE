@@ -18,15 +18,18 @@ use Modules\Auth\Support\StableAuthSession;
 use Modules\Auth\Support\WarehouseContext;
 use Modules\Warehouse\Support\HistoryTimestamp;
 use Modules\Warehouse\Support\P06ReadSnapshot;
+use Modules\Warehouse\Support\P08EventEvidence;
 use Modules\Warehouse\Support\P08HistoryPolicy as Policy;
 use Modules\Warehouse\Support\P08HistoryReadModel;
+use Modules\Warehouse\Support\P08StatusGroups;
 use Modules\Warehouse\Support\P23ScanSessionReadModel;
+use Modules\Warehouse\Support\P23SessionV4;
 use Throwable;
 
 /** P08 has GET/HEAD only. History is not a write receipt or proof of NFC confirm. */
 final class P08HistoryController extends Controller
 {
-    public function __construct(private readonly P08HistoryReadModel $model) {}
+    public function __construct(private readonly P08HistoryReadModel $model, private readonly P08EventEvidence $evidence, private readonly P08StatusGroups $statusGroups) {}
 
     public function records(Request $request): JsonResponse
     {
@@ -44,12 +47,17 @@ final class P08HistoryController extends Controller
             $groups = (clone $q)->selectRaw('business, COUNT(*) AS n')->groupBy('business')->pluck('n', 'business')->all();
             $statuses = (clone $q)->selectRaw('source, status, COUNT(*) AS n')->groupBy('source', 'status')->get();
             $complete = ! collect($m['sources'])->contains(fn (array $source): bool => in_array($source['status'], ['UNAVAILABLE', 'PARTIAL'], true));
+            $grouped = ($m['status_filter_contract'] ?? null) === P08StatusGroups::CONTRACT;
+            if ($grouped) {
+                $complete = $m['status_group_coverage']['total_complete'];
+            }
 
             return $this->reply(['grandTotal' => $complete ? $total : null, 'availableTotal' => $total,
                 'countUnit' => 'ACTIVITY', 'groups' => array_map(fn (string $group): array => ['business' => $group, 'availableTotal' => (int) ($groups[$group] ?? 0)], Policy::GROUPS),
                 'statusTotals' => $statuses->map(fn (object $row): array => ['source' => $row->source, 'status' => $row->status, 'total' => (int) $row->n])->all(),
                 'coverage' => $complete ? 'COMPLETE_FOR_AUTHORIZED_SUPPORTED_SCOPE' : 'PARTIAL',
-                'quantity' => null, 'quantityStatus' => 'NOT_AN_ACTIVITY_COUNT'], $m + ['total' => $total]);
+                'quantity' => null, 'quantityStatus' => 'NOT_AN_ACTIVITY_COUNT'], $m + ['total' => $grouped && ! $complete ? null : $total]
+                    + ($grouped ? ['availableTotal' => $total] : []));
         });
     }
 
@@ -71,7 +79,7 @@ final class P08HistoryController extends Controller
                 if ($row === null) {
                     ApiError::abort(404, 'RESOURCE_NOT_FOUND', 'Sự kiện không thuộc đúng bản ghi lịch sử này.');
                 }
-                $selected = $this->event($row, $s);
+                $selected = $this->events([$row], $s, $m)[0];
             }
             [$events, $paging] = $this->page($q, $s, $i, $m);
 
@@ -83,17 +91,28 @@ final class P08HistoryController extends Controller
 
     public function scanSession(Request $request, string $sessionId): JsonResponse
     {
+        $v4 = P23SessionV4::requested($request);
         [, $id] = $this->identity('SCAN:'.$sessionId);
 
-        return $this->read($request, function (Builder $q, array $s, array $i, array $m) use ($id): JsonResponse {
+        return $this->read($request, function (Builder $q, array $s, array $i, array $m) use ($id, $v4): JsonResponse {
             $tables = $this->model->requireScanSession($s, $id);
             $q->where('record_id', 'SCAN:'.$id);
             $counts = (clone $q)->selectRaw("COALESCE(status, 'UNKNOWN') AS state, COUNT(*) AS n")->groupByRaw("COALESCE(status, 'UNKNOWN')")->pluck('n', 'state')->all();
             [$events, $paging] = $this->page($q, $s, $i, $m);
 
-            return $this->reply(['sessionId' => $id, 'sessionType' => 'SCAN_BATCH', 'sourceTables' => $tables,
+            if ($v4) {
+                $m['p23_contract'] = P23SessionV4::CONTRACT;
+                $m['p23_revision'] = $s['p23_revision'];
+            }
+            $response = $this->reply(['sessionId' => $id, 'sessionType' => 'SCAN_BATCH', 'sourceTables' => $tables,
                 ...Policy::scanCounts($counts), 'events' => $events,
-                'p23' => app(P23ScanSessionReadModel::class)->detail($s, $id, $counts, $m['sources']['SCAN'])], $m + $paging);
+                'p23' => $v4 ? app(P23SessionV4::class)->detail($s, $id, $events, $m['asOf'])
+                    : app(P23ScanSessionReadModel::class)->detail($s, $id, $counts, $m['sources']['SCAN'])], $m + $paging);
+            if ($v4) {
+                $response->setVary([P23SessionV4::HEADER, P23SessionV4::REVISION_HEADER], false);
+            }
+
+            return $response;
         }, 'SCAN');
     }
 
@@ -105,6 +124,10 @@ final class P08HistoryController extends Controller
             'date' => ['sometimes', 'date_format:Y-m-d'], 'from' => ['sometimes', 'date_format:Y-m-d'], 'to' => ['sometimes', 'date_format:Y-m-d'],
             'activityId' => ['sometimes', 'string', 'max:160'], 'cursor' => ['sometimes', 'string', 'max:4096'],
             'limit' => ['sometimes', 'integer', 'min:1', 'max:100']];
+        if (P08StatusGroups::requested($request)) {
+            P08StatusGroups::input($request->query());
+            $rules['status_group'] = ['sometimes', Rule::in(['ALL', ...array_keys(P08StatusGroups::LABELS)])];
+        }
         if (array_diff(array_keys($request->query()), array_keys($rules)) !== []) {
             ApiError::abort(422, 'HISTORY_UNKNOWN_FILTER', 'Tham số ngoài contract P08; không dùng tenant/org/user ID để đổi phạm vi.');
         }
@@ -169,13 +192,23 @@ final class P08HistoryController extends Controller
         $rights = ['DOCUMENT' => in_array(true, $docs, true), 'WARRANTY' => $actor->hasPermission('warranty.view') || $actor->hasPermission('warranty.manage'),
             'NFC' => $actor->hasPermission('physical_code.assign_rfid') || $actor->hasPermission('inventory.trace'), 'SCAN' => $actor->hasPermission('inventory.view')];
 
-        return ['warehouse_id' => $warehouse, 'actor_id' => (string) $actor->user_id, 'auth_session_id' => $session,
+        $scope = ['warehouse_id' => $warehouse, 'actor_id' => (string) $actor->user_id, 'auth_session_id' => $session,
             'dimensions' => $dimensions, 'rights' => $rights, 'documentRights' => $docs,
             'documentsRead' => $actor->hasPermission('documents.read')];
+        if ($request->header('X-History-Evidence-Contract') === P08EventEvidence::CONTRACT) {
+            $scope['eventEvidenceContract'] = P08EventEvidence::CONTRACT;
+            $scope['actorDirectoryRead'] = $actor->hasPermission('iam.user.view');
+        }
+
+        return $scope;
     }
 
     private function read(Request $request, callable $callback, ?string $source = null): JsonResponse
     {
+        $contract = $request->header('X-History-Evidence-Contract');
+        if ($contract !== null && $contract !== P08EventEvidence::CONTRACT) {
+            ApiError::abort(422, 'HISTORY_EVIDENCE_CONTRACT_UNSUPPORTED', 'Contract bổ sung lịch sử không được hỗ trợ.');
+        }
         $input = $this->input($request);
         if ($source !== null) {
             if ($input['source'] !== 'ALL' && $input['source'] !== $source) {
@@ -183,9 +216,15 @@ final class P08HistoryController extends Controller
             }
             $input['source'] = $source;
         }
+        if (P08StatusGroups::requested($request)) {
+            return $this->readGrouped($request, $input, $callback);
+        }
 
         return P06ReadSnapshot::run(function (array $snapshot) use ($request, $input, $callback): JsonResponse {
             $scope = $this->scope($request, $input);
+            if ($request->route('sessionId') !== null && P23SessionV4::requested($request)) {
+                $scope = P23SessionV4::scope($scope, $request);
+            }
             $filters = $input;
             unset($filters['cursor']);
             $fingerprint = Policy::fingerprint($scope, ['path' => $request->path(),
@@ -233,9 +272,96 @@ final class P08HistoryController extends Controller
                 'nfcLegacyPolicy' => 'EXCLUDED_WHEN_ASSIGNMENT_WAREHOUSE_NOT_RECORDED',
                 'paginationConsistency' => 'KEYSET_UPPER_BOUND_NOT_FROZEN_SNAPSHOT',
                 'historyExportAvailable' => false];
+            if (isset($scope['eventEvidenceContract'])) {
+                $meta['event_evidence_contract'] = P08EventEvidence::CONTRACT;
+                $meta['event_evidence_revision'] = P08EventEvidence::REVISION;
+            }
             // Internal cursor state is never included in a response envelope.
             $input['_cursor'] = $cursor;
             $input['_fingerprint'] = $fingerprint;
+
+            return $callback($query, $scope, $input, $meta);
+        });
+    }
+
+    private function readGrouped(Request $request, array $input, callable $callback): JsonResponse
+    {
+        return P06ReadSnapshot::run(function (array $snapshot) use ($request, $input, $callback): JsonResponse {
+            $scope = $this->scope($request, $input);
+            $asOf = $this->databaseTime(now());
+            $cursor = null;
+            if (isset($input['cursor'])) {
+                try {
+                    $cursor = json_decode(Crypt::decryptString($input['cursor']), true, 32, JSON_THROW_ON_ERROR);
+                    $valid = is_array($cursor) && ($cursor['v'] ?? null) === 2
+                        && ($cursor['status_contract'] ?? null) === P08StatusGroups::CONTRACT
+                        && ($cursor['mapping_revision'] ?? null) === P08StatusGroups::REVISION
+                        && is_int($cursor['expires'] ?? null) && $cursor['expires'] > time()
+                        && is_string($cursor['asOf'] ?? null) && HistoryTimestamp::key($cursor['asOf']) !== null
+                        && is_string($cursor['time'] ?? null) && is_string($cursor['activityId'] ?? null);
+                } catch (Throwable) {
+                    ApiError::abort(422, 'HISTORY_CURSOR_INVALID', 'Cursor không hợp lệ; giữ bộ lọc và tải lại.');
+                }
+                if (! $valid) {
+                    ApiError::abort(422, 'HISTORY_CURSOR_SCOPE_MISMATCH', 'Cursor khác contract/nhóm hoặc hết hạn.');
+                }
+                $asOf = $cursor['asOf'];
+            }
+            [$base, $sources] = $this->model->build($scope, $input['source']);
+            $base->where(fn (Builder $q): Builder => $q->whereNull('event_time')->orWhere('event_time', '<=', HistoryTimestamp::key($asOf)));
+            [$query, $context] = $this->statusGroups->decorate($base, $scope, $input, $sources, $snapshot['observed_at']);
+            foreach (['business', 'status'] as $key) {
+                if (isset($input[$key]) && $input[$key] !== 'ALL') {
+                    $query->where($key, $input[$key]);
+                }
+            }
+            if (isset($input['keyword']) && trim($input['keyword']) !== '') {
+                $pattern = Policy::pattern($input['keyword']);
+                $query->where(fn (Builder $q): Builder => $q->whereRaw("LOWER(label) LIKE LOWER(?) ESCAPE '!'", [$pattern])
+                    ->orWhereRaw("LOWER(action) LIKE LOWER(?) ESCAPE '!'", [$pattern]));
+            }
+            if ($input['date_mode'] !== 'ALL') {
+                $from = $input['date_mode'] === 'DATE' ? $input['date'] : $input['from'];
+                $to = $input['date_mode'] === 'DATE' ? $input['date'] : $input['to'];
+                $timezone = config('app.timezone', 'Asia/Ho_Chi_Minh');
+                $query->where('event_time', '>=', HistoryTimestamp::key(Carbon::createFromFormat('!Y-m-d', $from, $timezone)))
+                    ->where('event_time', '<', HistoryTimestamp::key(Carbon::createFromFormat('!Y-m-d', $to, $timezone)->addDay()));
+            }
+            $groupMeta = $this->statusGroups->metadata($query, $context);
+            $filters = $input;
+            unset($filters['cursor']);
+            $queryScope = Policy::fingerprint($scope, ['path' => $request->path(), 'timestamp_contract' => HistoryTimestamp::CONTRACT,
+                'storage_timezone' => HistoryTimestamp::NAIVE_TIMEZONE, ...$filters,
+                'status_contract' => P08StatusGroups::CONTRACT, 'mapping_revision' => P08StatusGroups::REVISION]);
+            if ($cursor !== null && ($cursor['query_scope'] ?? null) !== $queryScope) {
+                ApiError::abort(422, 'HISTORY_CURSOR_SCOPE_MISMATCH', 'Cursor khác query/header, quyền, phiên hoặc kho.');
+            }
+            if ($cursor !== null && ($cursor['status_membership_revision'] ?? null) !== $groupMeta['status_group_membership_revision']) {
+                ApiError::abort(422, 'HISTORY_STATUS_MEMBERSHIP_STALE', 'Nguồn owner/handoff/latest đã đổi; tải trang đầu, giữ bộ lọc.');
+            }
+            $fingerprint = hash('sha256', $queryScope.'|'.$groupMeta['status_group_membership_revision']);
+            if ($cursor !== null && (! is_string($cursor['scope'] ?? null) || ! hash_equals($cursor['scope'], $fingerprint))) {
+                ApiError::abort(422, 'HISTORY_CURSOR_SCOPE_MISMATCH', 'Cursor khác bộ lọc/quyền/kho hoặc membership nguồn hiện tại đã đổi.');
+            }
+            if ($context['selected'] !== 'ALL') {
+                $query->where('_sg_key', $context['selected']);
+            }
+            $meta = ['contract' => 'mini-app-p08-v1', 'warehouseId' => $scope['warehouse_id'],
+                'timestamp_contract' => HistoryTimestamp::CONTRACT, 'timestamp_storage_policy' => 'AWARE_PRESERVE_INSTANT_NAIVE_SOURCE_VIETNAM_WALL_CLOCK',
+                'organizationScope' => $scope['dimensions'], 'tenantIsolation' => $scope['dimensions'] === [] ? 'SINGLE_TENANT_DATABASE_REQUIRED' : 'TRUSTED_ACTOR_AND_WAREHOUSE_COLUMNS',
+                'sources' => $sources, 'countUnit' => 'ACTIVITY', 'dateMode' => $input['date_mode'], 'timezone' => config('app.timezone'),
+                'asOf' => $asOf, 'snapshot' => $snapshot, 'scopePolicy' => 'PERSISTED_OWNER_WAREHOUSE_BEFORE_DEDUP_AND_TOTAL',
+                'coveragePolicy' => 'ONLY_PERSISTED_SCOPED_EVENTS_NOT_ALL_BUSINESS_RECORDS',
+                'nfcLegacyPolicy' => 'EXCLUDED_WHEN_ASSIGNMENT_WAREHOUSE_NOT_RECORDED',
+                'paginationConsistency' => 'KEYSET_UPPER_BOUND_NOT_FROZEN_SNAPSHOT', 'historyExportAvailable' => false, ...$groupMeta];
+            if (isset($scope['eventEvidenceContract'])) {
+                $meta['event_evidence_contract'] = P08EventEvidence::CONTRACT;
+                $meta['event_evidence_revision'] = P08EventEvidence::REVISION;
+            }
+            $input['_cursor'] = $cursor;
+            $input['_fingerprint'] = $fingerprint;
+            $input['_status_groups'] = true;
+            $input['_status_query_scope'] = $queryScope;
 
             return $callback($query, $scope, $input, $meta);
         });
@@ -255,12 +381,31 @@ final class P08HistoryController extends Controller
         $next = null;
         if ($hasMore) {
             $last = $rows->last();
-            $next = Crypt::encryptString(json_encode(['v' => 1, 'scope' => $input['_fingerprint'], 'asOf' => $meta['asOf'],
-                'time' => $last->sort_time, 'activityId' => $last->activity_id, 'expires' => $cursor['expires'] ?? time() + 900], JSON_THROW_ON_ERROR));
+            $state = ['v' => ($input['_status_groups'] ?? false) ? 2 : 1, 'scope' => $input['_fingerprint'], 'asOf' => $meta['asOf'],
+                'time' => $last->sort_time, 'activityId' => $last->activity_id, 'expires' => $cursor['expires'] ?? time() + 900];
+            if ($input['_status_groups'] ?? false) {
+                $state += ['status_contract' => P08StatusGroups::CONTRACT, 'mapping_revision' => P08StatusGroups::REVISION,
+                    'query_scope' => $input['_status_query_scope'], 'status_membership_revision' => $meta['status_group_membership_revision']];
+            }
+            $next = Crypt::encryptString(json_encode($state, JSON_THROW_ON_ERROR));
         }
 
-        return [$rows->map(fn (object $row): array => $this->event($row, $scope))->values()->all(),
-            ['total' => $total, 'limit' => $input['limit'], 'nextCursor' => $next, 'hasMore' => $hasMore]];
+        $grouped = ($input['_status_groups'] ?? false) === true;
+
+        return [$this->events($rows->values()->all(), $scope, $meta),
+            ['total' => $grouped && ! $meta['status_group_coverage']['total_complete'] ? null : $total,
+                'limit' => $input['limit'], 'nextCursor' => $next, 'hasMore' => $hasMore] + ($grouped ? ['availableTotal' => $total] : [])];
+    }
+
+    private function events(array $rows, array $scope, array $meta): array
+    {
+        $fields = isset($scope['eventEvidenceContract'])
+            ? $this->evidence->read($rows, $scope, $meta['snapshot']['observed_at']) : [];
+
+        $grouped = ($meta['status_filter_contract'] ?? null) === P08StatusGroups::CONTRACT;
+
+        return array_map(fn (object $row): array => $this->event($row, $scope) + ($fields[$row->activity_id] ?? [])
+            + ($grouped ? $this->statusGroups->project($row, $scope, $meta['snapshot']['observed_at']) : []), $rows);
     }
 
     private function event(object $row, array $scope): array
@@ -350,8 +495,12 @@ final class P08HistoryController extends Controller
 
     private function reply(mixed $data, array $meta): JsonResponse
     {
-        return response()->json(['success' => true, 'data' => $data, 'meta' => $meta + [
+        $response = response()->json(['success' => true, 'data' => $data, 'meta' => $meta + [
             'request_id' => request()->attributes->get('request_id'), 'timestamp' => now()->toIso8601String(),
         ]])->header('Cache-Control', 'private, no-store');
+        $response->setVary('X-History-Evidence-Contract', false);
+        $response->setVary(P08StatusGroups::HEADER, false);
+
+        return $response;
     }
 }

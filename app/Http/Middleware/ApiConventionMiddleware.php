@@ -9,6 +9,7 @@ use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Str;
+use Modules\Warehouse\Http\Controllers\LookupScanSessionController;
 
 class ApiConventionMiddleware
 {
@@ -260,6 +261,17 @@ class ApiConventionMiddleware
                         ],
                     ];
 
+                    if ($request->isMethod('POST') && $request->route()?->uri() === 'api/v1/mini-app/scan-sessions/lookup'
+                        && ($data['meta']['contract'] ?? null) === LookupScanSessionController::CONTRACT
+                        && ($data['meta']['revision'] ?? null) === LookupScanSessionController::REVISION
+                        && in_array(data_get($data, 'data.receipt.state'), ['SUCCEEDED', 'REJECTED'], true)) {
+                        $newBody['meta'] += [
+                            'contract' => LookupScanSessionController::CONTRACT,
+                            'revision' => LookupScanSessionController::REVISION,
+                            'owner_revision' => LookupScanSessionController::OWNER_REVISION,
+                            'intent_isolation_contract' => LookupScanSessionController::INTENT_POLICY,
+                        ];
+                    }
                     if (isset($data['data'])) {
                         $newBody['data'] = $data['data'];
                     }
@@ -292,6 +304,12 @@ class ApiConventionMiddleware
         }
 
         $response->headers->set('X-Request-ID', $requestId);
+        if ($response->headers->has('ETag') && in_array($request->route()?->uri(), [
+            'api/v1/mini-app/scan-sessions/lookup', 'api/v1/mini-app/scan-sessions/lookup/requests/{requestId}',
+        ], true)) {
+            // This owner uses a content ETag, not an If-Match business version.
+            $response->setEtag(hash('sha256', $response->getContent()));
+        }
 
         return $response;
     }

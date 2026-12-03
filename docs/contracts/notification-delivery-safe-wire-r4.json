@@ -1,0 +1,113 @@
+{
+  "contract": "notification-delivery-v1",
+  "content_revision": "notification-safe-wire-r4-r2",
+  "status": "SOURCE_CANDIDATE_NOT_DEPLOYED",
+  "base_sha": "0de3be1d8efd771303f768b46ed77acd87f8703b",
+  "reviewed_candidate": "28f573d4a3cce223538bee6bd5c8643330b4458e",
+  "wire": {
+    "data_only": true,
+    "required_strings": [
+      "contract",
+      "delivery_id",
+      "recipient_id",
+      "registration_id",
+      "binding_version",
+      "expires_at"
+    ],
+    "display_strings": [
+      "title",
+      "body"
+    ],
+    "provider_key_count": 8,
+    "no_message_notification": true,
+    "legacy_six_field_callers": "Accepted and given a fixed neutral pair; not arbitrary stored content.",
+    "title_max_utf8_bytes": 256,
+    "body_max_utf8_bytes": 2048
+  },
+  "policy": {
+    "account_security": "Fixed neutral account message. No username, role, OTP or security details on wire.",
+    "warehouse": "Verified canonical document code is the complete title, visible before Android collapsed-body truncation. Body is a short finite recorded-event action + owner-detail instruction. A NEW private producer snapshot and exact current typed owner identity/warehouse/permission are required.",
+    "legacy_missing_bad_ref": "Finite event summary; no code inferred or backfilled from title/body/customer payload/current master.",
+    "owner_detail": "Authenticated exact recipient and owner API/read_target; no arbitrary URL/deep link or push-as-authorisation.",
+    "status": "Summary describes recorded event, never derives historical labels from current owner status.",
+    "prohibited": [
+      "customer/partner/supplier/actor names",
+      "phone/email/address",
+      "notes/description/reported defects",
+      "serials",
+      "OTP/password/token/proof/private key",
+      "arbitrary stored title/body/payload"
+    ]
+  },
+  "snapshot": {
+    "table": "notification_source_snapshots",
+    "column": "push_reference_snapshot",
+    "storage": "nullable private JSON, old rows remain NULL, new notification creation only",
+    "contract": "notification-safe-owner-reference-v1",
+    "bound_fields": [
+      "notification_id",
+      "event_key",
+      "source_module",
+      "subject_type",
+      "subject_id",
+      "owner_type",
+      "owner_id",
+      "warehouse_id",
+      "kind",
+      "code",
+      "captured_at",
+      "capture_policy"
+    ],
+    "source": "Canonical typed owner fields, no text parsing. Capture at notification creation, not claimed as business event time.",
+    "signature": "Server-only HMAC; not in public notification payload or FCM wire.",
+    "revalidate": "Stored notification subject and payload FK must match; typed owner ID/type/directional warehouse and code still match; recipient current permission/warehouse/tenant verified."
+  },
+  "refs": {
+    "INBOUND": "stock_documents receipt / dst_warehouse_id / doc_no -> PN-YYYYMMDDHHmmss or legacy PN-YYYYMMDD-sequence",
+    "OUTBOUND": "stock_documents issue / src_warehouse_id / doc_no -> PX-YYYYMMDDHHmmss or legacy PX-YYYYMMDD-sequence",
+    "WARRANTY": "warranty_case + unique warranty_case_warehouse_owners / warranty_case_code -> BH standard",
+    "REVERSAL": "reversal_documents / warehouse_id / reversal_no -> canonical REV timestamp + existing4..6char suffix",
+    "COMPONENT_ISSUE": "CID/XLK grammar only; actual notification producer not registered, no fabricated component event/reference."
+  },
+  "invariants": [
+    "No change to routing ownership, registration/binding/version, stable family, TTL, lease/claim, canary, attempts or UNKNOWN handling.",
+    "No replay/requeue of old PROVIDER_ACCEPTED or UNKNOWN; old outbox is not repaired.",
+    "Delivery/self-test/canary/registration flags unchanged by source release.",
+    "No business RECORD/Post/seed to generate notification evidence. No production or CI."
+  ],
+  "migration": {
+    "count": 1,
+    "path": "database/migrations/2026_11_29_000002_add_safe_push_reference_snapshot.php",
+    "effect": "ADD nullable JSON column, no update/backfill/default or deletion of old data"
+  },
+  "dev_readback": {
+    "contract": "notification-dev-readback-v1",
+    "event_key": "system.notification.test",
+    "source_module": "notification",
+    "subject_type": null,
+    "subject_id": null,
+    "purpose": "A new DEV metadata TEST reading an existing exact outbound owner. It does not claim that a business create/scan/post event just happened.",
+    "payload_context": {"contract": "notification-dev-readback-v1", "owner_type": "stock_document", "owner_id": "UUID", "warehouse_id": "UUID"},
+    "title": "Canonical PX code from a private signed owner reference, not free text.",
+    "body": "DEV TEST: kiểm tra đọc lại phiếu xuất. Chạm để xem chi tiết.",
+    "p13_subject": {
+      "mapping_revision": "p13-notifications-r2",
+      "mapping_status": "MAPPED",
+      "identity_source": "SIGNED_DEV_TEST_READBACK_OWNER",
+      "test_context_contract": "notification-dev-readback-v1",
+      "business_event_claimed": false,
+      "navigation_status": "OWNER_REVALIDATION_REQUIRED"
+    },
+    "preview_command": "notification-delivery:dev-readback --actor-id=UUID --warehouse-id=UUID --document-id=UUID",
+    "preview_effect": "SELECT-only; no enqueue, provider or warehouse mutation.",
+    "execute_fence": "Explicit --execute --confirm=SEND_ONE_DEV_READBACK; fresh active <=1200s canary bound to actor/stable-family/native installation/proof/registration/version; one run, one key, one recipient/delivery, <=1 provider attempt. Global delivery and self-test must be OFF for this canary as required by existing policy.",
+    "reconcile": "Existing authenticated GET /api/v1/notification-delivery/test-self/{request_key}; same original key. UNKNOWN is CHECK_ONLY and never automatically replayed.",
+    "permissions": "Active account + active same-tenant warehouse scope + outbound.view + documents.read, checked again before delivery and owner navigation.",
+    "app_action": "Accept the new identity_source only with exact test_context_contract/business_event_claimed=false, bound business ID/warehouse and canonical outbound read_target; do not pretend it is a warehouse event. Old readers can leave this diagnostic owner link unavailable."
+  },
+  "live_test": "Not sent by this source release. Prepare a preview, then coordinate a fresh native diagnostic and one scoped TEST with owner confirmation before changing canary or creating metadata. Accepted/received/displayed/tapped remain distinct.",
+  "compatibility": {
+    "android": "Existing NotificationPayloadPolicy reads bounded title/body for tray and strips them from routing identity; same6routing bridge retained.",
+    "web": "Requires existing v1-safe display pair support and owner API on tap; verify actual worker hash during App acceptance."
+  }
+}

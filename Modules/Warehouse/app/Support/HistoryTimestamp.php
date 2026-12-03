@@ -21,6 +21,7 @@ final class HistoryTimestamp
         'scan_events' => ['created_at'], 'scan_record_events' => ['created_at'],
         'scan_batch' => ['created_at', 'started_at', 'ended_at'],
         'scan_batches' => ['created_at', 'started_at', 'ended_at'],
+        'mini_app_lookup_scan_receipts' => ['recorded_at', 'device_started_at', 'device_ended_at'],
     ];
 
     public static function expression(string $table, string $column): string

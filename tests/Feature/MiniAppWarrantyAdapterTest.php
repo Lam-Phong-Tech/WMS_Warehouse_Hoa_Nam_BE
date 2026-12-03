@@ -147,7 +147,7 @@ class MiniAppWarrantyAdapterTest extends TestCase
         }
 
         // A case owned by another warehouse must not contribute to this facet.
-        $otherWarehouse = Warehouse::create(['code' => 'KHO-COUNT-OTHER', 'name' => 'Other count warehouse', 'status' => 'ACTIVE']);
+        $otherWarehouse = Warehouse::create(['code' => 'KHO-COUNT-OTHER', 'name' => 'Other count warehouse', 'status' => 'INACTIVE']);
         $outside = $this->postJson('/api/v1/mini-app/warranty-cases', [
             'customer_name' => 'Status Count Outside',
             'customer_phone' => '0901234567',

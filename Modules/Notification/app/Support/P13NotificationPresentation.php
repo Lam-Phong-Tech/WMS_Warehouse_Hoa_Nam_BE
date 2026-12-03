@@ -3,6 +3,8 @@
 namespace Modules\Notification\Support;
 
 use Illuminate\Support\Str;
+use Modules\Auth\Models\User;
+use Modules\Notification\Delivery\SafePushReference;
 use Modules\Notification\Models\NotificationRecipient;
 
 /** Event identity projection only. A notification never authorizes its subject. */
@@ -43,6 +45,25 @@ final class P13NotificationPresentation
         ];
         if ($notification === null) {
             return array_replace($result, ['mapping_status' => 'NOTIFICATION_UNAVAILABLE']);
+        }
+        if (SafePushReference::readbackContext($notification) !== null) {
+            $reference = SafePushReference::read($notification);
+            $user = User::whereKey($recipient->user_id)->first();
+            if ($reference === null || $user === null || ! SafePushReference::permits($user, $reference)) {
+                return array_replace($result, ['mapping_status' => 'TEST_OWNER_UNAVAILABLE']);
+            }
+
+            return array_replace($result, [
+                'mapping_status' => 'MAPPED', 'business_type' => 'OUTBOUND',
+                'business_id' => $reference['owner_id'], 'warehouse_id' => $reference['warehouse_id'],
+                'identity_source' => 'SIGNED_DEV_TEST_READBACK_OWNER',
+                'test_context_contract' => 'notification-dev-readback-v1',
+                'business_event_claimed' => false,
+                'read_target' => ['method' => 'GET',
+                    'path' => '/api/v1/mini-app/outbound-documents/'.$reference['owner_id'],
+                    'query' => ['warehouse_id' => $reference['warehouse_id']]],
+                'navigation_status' => 'OWNER_REVALIDATION_REQUIRED',
+            ]);
         }
         $mapping = self::EVENTS[$notification->event_key] ?? null;
         if ($mapping === null) {

@@ -1,0 +1,83 @@
+{
+  "contract": "p08-event-evidence-v1",
+  "revision": "p08-event-evidence-r1",
+  "status": "LOCAL_CANDIDATE_NOT_DEPLOYED_NOT_UAT_SIGNOFF",
+  "base_sha": "46f313ffbf013e53d1cd851c036d2a10dead2802",
+  "admission": {
+    "header": "X-History-Evidence-Contract",
+    "value": "p08-event-evidence-v1",
+    "absent": "Preserve the existing mini-app-p08-v1 body without enrichment fields.",
+    "unsupported": "422 HISTORY_EVIDENCE_CONTRACT_UNSUPPORTED",
+    "response_meta": ["event_evidence_contract", "event_evidence_revision"]
+  },
+  "endpoints": [
+    "GET /api/v1/mini-app/history/records",
+    "GET /api/v1/mini-app/history/records/{recordId}",
+    "GET /api/v1/mini-app/history/scan-sessions/{sessionId}"
+  ],
+  "placement": "Each activity in data[], data.events[] and data.selectedActivity when explicitly selected. No implied selection of a record's first/latest activity.",
+  "permissions": {
+    "common": "Existing authenticated stable session, ACTIVE actor, history.read, confirmed active warehouse, tenant/org checks, and source permissions remain mandatory.",
+    "DOCUMENT": "Directional stock owner: receipt/dst_warehouse_id with inbound.view; issue/src_warehouse_id with outbound.view. Deleted owner metadata is withheld.",
+    "SCAN": "inventory.view and the persisted batch warehouse/tenant scope.",
+    "actorName": "iam.user.view is independently checked. An ACTIVE, nondeleted directory actor is looked up by the event actor ID, never by the caller or batch/document creator.",
+    "notes": "documents.read plus the source's existing document read permission. No new grants.",
+    "scanSessionId": "inventory.view is required in addition to the document source read permission for DOCUMENT links. Opening the GET target reauthorizes the batch."
+  },
+  "fields": {
+    "actorId": {
+      "type": "string|null",
+      "DOCUMENT": "document_status_history.changed_by, after event-to-stock_document ID and directional warehouse/tenant checks.",
+      "SCAN": "actor_id from the exact scan_events/scan_record_events activity, only when the source column exists and event.scan_batch_id matches the scoped row owner.",
+      "missing": "null with NOT_RECORDED_IN_EVENT, NOT_RECORDED_IN_SOURCE_SCHEMA, or NOT_RECORDED_IN_EVENT_OR_SOURCE. No creator fallback."
+    },
+    "actorName": {
+      "type": "string|null",
+      "source": "app_user.display_name joined by actorId; not a historical snapshot.",
+      "available_status": "CURRENT_DIRECTORY_LABEL_NOT_HISTORICAL_SNAPSHOT",
+      "missing_or_denied": "null with fieldSources.actorName.status. Do not substitute the logged-in user, stock creator, or batch creator."
+    },
+    "note": {
+      "type": "string|null",
+      "source": "document_status_history.note for DOCUMENT only.",
+      "available_status": "PERSISTED_EVENT_NOTE",
+      "missing": "null / NOT_RECORDED_IN_EVENT; never fall back to a current owner note, scan message, raw code, or audit JSON."
+    },
+    "ownerNote": {
+      "type": "string|null",
+      "source": "stock_documents.note, freshly rechecked inside the current response snapshot.",
+      "available_status": "CURRENT_OWNER_VALUE_NOT_EVENT_SNAPSHOT",
+      "provenance": "fieldSources.ownerNote contains documentId, version (nullable), and observedAt. This is not the event-time note or historical version. Label it separately in App."
+    },
+    "scanSessionId": {
+      "type": "string|null",
+      "DOCUMENT": "Distinct canonical batch IDs from scan_batch/scan_batches with source_id=event.stock_document_id, source_type=RECEIPT_DOCUMENT or ISSUE_DOCUMENT matching stock_documents.doc_type, same warehouse and tenant. This is a verified owner-document relationship, NOT an event FK.",
+      "SCAN": "The existing scoped event.scan_batch_id / P08 owner_id.",
+      "uniqueness": "Exactly one distinct batch ID across complete supported batch sources. Mirror rows for the same ID are deduplicated. Multiple IDs return null / MULTIPLE_CANONICAL_BATCHES; unavailable batch adapters return null / BATCH_SOURCE_UNAVAILABLE.",
+      "never_use": ["P03 scan_session_id", "auth session/family", "time proximity", "batch creator", "a bare source_id without source type and scope checks"]
+    },
+    "scanSessionReadTarget": {
+      "type": "object|null",
+      "shape": {"method": "GET", "path": "/api/v1/mini-app/history/scan-sessions/{canonicalBatchId}", "query": {"warehouse_id": "same confirmed warehouse UUID"}},
+      "absent": "null when scanSessionId is not verified/readable. Not a mutation or a receipt."
+    },
+    "fieldSources": {"type": "object", "shape": "Per-field status/source, plus version/observedAt or relationship semantics when applicable."}
+  },
+  "other_sources": "WARRANTY and NFC enrichment is NOT_SUPPORTED_FOR_SOURCE in this revision. Existing P08 fields remain unchanged; do not apply DOCUMENT or SCAN joins to those sources.",
+  "preserved_semantics": {
+    "action": "Preserve the exact persisted action. scan_start remains scan_start; a separate mini_app_web_post_handoffs.submitted_at does not relabel it as handoff/SENT.",
+    "timestamp_contract": "history-timestamps-v1",
+    "time": "Existing event timestamp normalization, filter timezone and ordering are unchanged. Current owner note observedAt is the response snapshot observation time, not the cursor upper bound.",
+    "pagination": "Existing scope-before-union/dedup/count/keyset, totals, immutable activity IDs and tie ordering are unchanged. Projection mode and current readable permissions enter the cursor fingerprint. Owner notes/names are not frozen across requests.",
+    "scan_counts": "No changes to VALID/ACCEPTED/RESOLVED, issued quantities, summary groups or totals.",
+    "security": "Batch queries per page; no shared result cache. No raw scan strings, audit JSON, credentials, customer payloads or storage URLs are selected by the enrichment. Notes are scoped owner data and must not be emitted into client diagnostic logs or push payloads."
+  },
+  "release": {
+    "migration_required": false,
+    "new_routes": false,
+    "mutations": false,
+    "ci_push_deploy_permitted_in_this_task": false,
+    "live_auth_smoke": "NOT_PERFORMED_FOR_CANDIDATE",
+    "uat": "TC_UAT_20 remains OPEN until the exact released contract is wired and retested on USB."
+  }
+}

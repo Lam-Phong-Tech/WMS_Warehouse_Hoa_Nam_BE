@@ -65,4 +65,18 @@ class NoStoreApiResponsesTest extends TestCase
         $this->assertStringNotContainsString('no-store', $cacheControl);
         $this->assertNull($response->headers->get('Pragma'));
     }
+
+    public function test_multiple_vary_header_lines_are_merged_without_losing_opt_in_dimensions(): void
+    {
+        $response = new Response('ok');
+        $response->setVary('X-History-Evidence-Contract', false);
+        $response->setVary('X-History-Status-Contract', false);
+        $response->setVary('authorization, Origin', false);
+        $result = (new NoStoreApiResponses)->handle(Request::create('/api/v1/mini-app/history/records'), static fn () => $response);
+        $vary = array_map('strtolower', $result->getVary());
+        foreach (['x-history-evidence-contract', 'x-history-status-contract', 'authorization', 'origin'] as $token) {
+            $this->assertContains($token, $vary);
+        }
+        $this->assertSame(4, count($vary));
+    }
 }

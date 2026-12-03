@@ -78,11 +78,12 @@ class ProfileNotificationDeliveryTest extends TestCase
         $default = $this->recipient([]);
         $disabled = $this->recipient(['notifications' => ['inventory' => ['in_app' => false, 'email' => false]]]);
 
-        $map = ProfilePreferences::readMany([$default->user_id, $disabled->user_id, 'missing-user']);
+        $missing = (string) Str::uuid();
+        $map = ProfilePreferences::readMany([$default->user_id, $disabled->user_id, $missing]);
 
         $this->assertTrue($map[$default->user_id]['notifications']['inventory']['in_app']);
         $this->assertFalse($map[$disabled->user_id]['notifications']['inventory']['in_app']);
-        $this->assertSame(ProfilePreferences::defaults()['notifications'], $map['missing-user']['notifications']);
+        $this->assertSame(ProfilePreferences::defaults()['notifications'], $map[$missing]['notifications']);
     }
 
     public function test_notify_fans_out_to_multiple_recipients_in_one_notification(): void

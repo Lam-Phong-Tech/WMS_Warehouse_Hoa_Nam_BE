@@ -53,11 +53,34 @@ final class P23ScanSessionReadModel
             $columns = $this->columns($table);
             $q = DB::table($table.' as b')->where('b.warehouse_id', $scope['warehouse_id']);
             P09WarrantyScope::isolate($q, $table, 'b', $scope);
-            $optional = fn (string $field): string => in_array($field, $columns, true)
+            $lookup = $table === 'scan_batches' && ($scope['p23_revision'] ?? null) === P23LookupEvidence::REVISION
+                && Schema::hasTable('mini_app_lookup_scan_receipts');
+            if ($lookup) {
+                $q->leftJoin('mini_app_lookup_scan_receipts as lr', function ($join): void {
+                    $join->on('lr.session_id', '=', 'b.scan_batch_id')->on('lr.warehouse_id', '=', 'b.warehouse_id')
+                        ->on('lr.actor_id', '=', 'b.created_by')->where('b.source_type', 'LOOKUP')->where('lr.state', 'SUCCEEDED');
+                });
+            }
+            $legacy = fn (string $field): string => in_array($field, $columns, true)
                 ? (in_array($field, ['created_at', 'started_at', 'ended_at'], true)
                     ? HistoryTimestamp::expression($table, 'b.'.$field) : 'CAST(b.'.$field.' AS VARCHAR(250))')
                 : (in_array($field, ['created_at', 'started_at', 'ended_at'], true) ? 'NULL' : 'CAST(NULL AS VARCHAR(250))');
+            $optional = function (string $field) use ($lookup, $legacy): string {
+                $mapped = ['batch_no' => 'lr.batch_no', 'created_at' => 'recorded_at',
+                    'started_at' => 'device_started_at', 'ended_at' => 'device_ended_at', 'status' => "'COMPLETED'"];
+                if (! $lookup || ! isset($mapped[$field])) {
+                    return $legacy($field);
+                }
+                $value = in_array($field, ['created_at', 'started_at', 'ended_at'], true)
+                    ? HistoryTimestamp::expression('mini_app_lookup_scan_receipts', 'lr.'.$mapped[$field]) : $mapped[$field];
+
+                return 'CASE WHEN lr.request_id IS NOT NULL THEN '.$value.' ELSE '.$legacy($field).' END';
+            };
             [$sort, $bindings] = $this->sortExpression($table, $columns);
+            if ($lookup) {
+                $time = $optional('created_at');
+                $sort = DB::getDriverName() === 'sqlite' ? $time : "TO_CHAR(($time), 'YYYY-MM-DD HH24:MI:SS.US')";
+            }
             $q->selectRaw("CAST(b.scan_batch_id AS VARCHAR(150)) AS session_id, CAST(b.warehouse_id AS VARCHAR(150)) AS warehouse_id, '{$table}' AS source_table, {$rank} AS source_rank, "
                 .$optional('created_at').' AS created_at, '.$optional('created_by').' AS created_by, '
                 .$optional('source_type').' AS source_type, '.$optional('source_id').' AS source_id, '

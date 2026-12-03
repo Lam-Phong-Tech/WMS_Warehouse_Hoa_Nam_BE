@@ -1,0 +1,90 @@
+{
+  "status": "CANDIDATE_WIRE_SCHEMA_NOT_DEPLOYED",
+  "verification_status_source": "R1_BE_PROGRESS_20261201.json and R1_BE_IMPLEMENTATION_REPORT_20261201.json; do not infer live readiness from this schema",
+  "approval": "R1_USER_APPROVAL_20261201.json",
+  "approved_candidate_sha256": "4f7d3c6e1f98089dd245528176e0da0ff562fffe906f63e86bd279ec236993e1",
+  "base_sha": "4cd1c41a17082ebd6a9a5529228612eb85e04e57",
+  "checkout": "C:/Users/TAN MIE/.codex/worktrees/p18-location-read-20261103/Hoa_Nam_Backend/.tmp/p08-status-groups-r1-20261201",
+  "commit_created": false,
+  "request": {
+    "header": {"X-History-Status-Contract": "p08-status-groups-v1"},
+    "query": {"status_group": "absent or ALL|WAITING_WEB|PROCESSING|LINKED|RECORDED"},
+    "raw_status": "unchanged exact equality; with opt-in, raw status and explicitly supplied status_group are mutually exclusive, including status_group=ALL",
+    "operations": ["GET history/records", "GET history/summary"],
+    "discovery": "Header with NO status_group first. Old runtime omits marker, so do not send group filter until validated capability+applicable option in same scope.",
+    "scope_checks": "Existing actor/stable-session/confirmed warehouse/tenant/source permissions remain mandatory. New doc owner grouping also requires documents.read; no new grant.",
+    "other_axes": "X-History-Evidence-Contract remains independent. P22 owner header cannot be combined with this general status axis. Scan-session/detail operations do not accept this grouping axis."
+  },
+  "response_meta": {
+    "contract": "mini-app-p08-v1",
+    "status_filter_contract": "p08-status-groups-v1",
+    "status_filter_revision": "p08-status-groups-r1",
+    "status_group_selection": "effective group, ALL if absent",
+    "status_group_scope": {"warehouse_id": "same confirmed UUID", "source": "effective request source", "business": "effective request business", "raw_status": "raw status or null", "count_unit": "ACTIVITY"},
+    "status_group_options": {"type": "array of exactly four entries in WAITING_WEB,PROCESSING,LINKED,RECORDED order", "entry": {"key": "group enum", "label": "approved label", "applicability": "APPLICABLE|NOT_APPLICABLE|FORBIDDEN|SOURCE_UNAVAILABLE", "eligible_sources": "source enum array; do not enable unless APPLICABLE", "unavailable_sources": "source enum array"}},
+    "status_group_coverage": {"total_complete": "boolean", "classification_complete": "boolean", "unknown_activity_count": "nonnegative integer across relevant unpaged filtered scope", "total_semantics": "AUTHORIZED_RAW_ACTIVITY_COUNT for ALL, VERIFIED_GROUP_ACTIVITY_COUNT for selected group", "source_failure_policy": "FAIL_CLOSED_FOR_REQUIRED_GROUP_SOURCE"},
+    "status_group_membership_revision": "SHA256 content revision, not document version or write receipt",
+    "total": "integer >=0 when total_complete=true; null when false. Opt-in only allows null; legacy remains strict integer.",
+    "availableTotal": "nonnegative integer: actual readable/verified filtered activities BEFORE page, never substitute for total",
+    "hasMore_nextCursor_limit": "same existing names and keyset transport; no total-derived hasMore"
+  },
+  "partial_rules": [
+    "Selected applicable group with required source/schema adapter UNAVAILABLE/PARTIAL returns503 HISTORY_STATUS_GROUP_SOURCE_UNAVAILABLE, not200empty0.",
+    "Per-row unresolved current-owner/latest or receipt-identity evidence can produce only known verified matches plus total=null, availableTotal=N, total_complete=false. Empty verified subset with unknown evidence is not an empty-success list; App must show partial/unknown.",
+    "Opt-in ALL/discovery keeps raw available activities. Base source partial makes total=null; otherwise raw total can stay integer even if some group classifications remain unknown. classification_complete and total_complete are independent.",
+    "Known missing handoff is NOT_ESTABLISHED, not SOURCE_UNAVAILABLE and not proof that submission never happened.",
+    "Summary data.grandTotal follows total completeness, data.availableTotal is actual verified/readable count, coverage is PARTIAL or existing COMPLETE_FOR_AUTHORIZED_SUPPORTED_SCOPE; raw statusTotals/business groups remain source values."
+  ],
+  "row_axis": {
+    "status": "raw source status unchanged",
+    "status_group_evidence": {"contract": "p08-status-groups-v1", "mapping_revision": "p08-status-groups-r1", "groups": "[] or one verified group key", "classification_status": "VERIFIED|NOT_ESTABLISHED|UNSUPPORTED_FOR_SOURCE|SOURCE_UNAVAILABLE|LATEST_ACTIVITY_UNVERIFIED|IDENTITY_OR_VERSION_MISMATCH", "kind": "CURRENT_WEB_SUBMISSION|STOCK_POST_EVENT|WARRANTY_PROCESSING_EVENT|NFC_ASSIGNMENT_EVENT|SCAN_ACCEPTANCE|LOOKUP_OBSERVATION|null", "basis": "exact approved per-kind basis string or null", "source_fields": "allowlisted table/column strings, no private raw body", "observed_at": "meta.snapshot.observed_at exactly", "current_owner_version": "positive integer or null", "latest_activity_id": "verified DOCUMENT:eventUUID or null"},
+    "selected_group_check": "Every returned row for a selected group must be VERIFIED and contain exactly that selected group. Never fill from badge/raw status.",
+    "lookup": "LOOKUP_OBSERVATION retains raw RESOLVED, not ACCEPTED or stock posting; SCAN_ACCEPTANCE is separate.",
+    "basis_by_kind": {
+      "CURRENT_WEB_SUBMISSION": "CURRENT_OWNER_STATE_AT_RESPONSE_SNAPSHOT_ANCHORED_TO_VERIFIED_LATEST_ACTIVITY_NOT_HISTORICAL_EVENT_STATUS",
+      "STOCK_POST_EVENT": "VERIFIED_HISTORICAL_STOCK_POST_EVENT",
+      "WARRANTY_PROCESSING_EVENT": "HISTORICAL_EVENT_TO_STATE_NOT_CURRENT_CASE_STATE",
+      "NFC_ASSIGNMENT_EVENT": "HISTORICAL_SUCCESSFUL_ASSIGNMENT_EVENT_NOT_CURRENT_TAG_STATE",
+      "SCAN_ACCEPTANCE": "EXPLICIT_SCAN_ACCEPTANCE_EVENT",
+      "LOOKUP_OBSERVATION": "PERSISTED_AUTHENTICATED_LOOKUP_OBSERVATION_NOT_STOCK_ACCEPTANCE"
+    },
+    "group_kinds": {
+      "WAITING_WEB": ["CURRENT_WEB_SUBMISSION"],
+      "PROCESSING": ["WARRANTY_PROCESSING_EVENT"],
+      "LINKED": ["NFC_ASSIGNMENT_EVENT"],
+      "RECORDED": ["STOCK_POST_EVENT", "SCAN_ACCEPTANCE", "LOOKUP_OBSERVATION"]
+    },
+    "document_web_handoff": "Optional exact p08-document-web-handoff-v1 shape from approved candidate/current client. Omitted when owner/version/latest cannot be verified. Source-unavailable waiting remains null, not false."
+  },
+  "cursor": {
+    "opaque": true,
+    "server_format": "new v2 encrypted cursor for opt-in only; legacy v1 unchanged",
+    "binding": ["path", "effective query including group/raw status/date/keyword/limit", "status contract and mapping revision", "actor/stable family/warehouse/tenant/rights", "upper-bound asOf", "current-owner membership revision"],
+    "ttl_seconds": 900,
+    "on_reset": "Explicitly restart first page with same filters and current scope, no automatic command/write or silent append of mixed results."
+  },
+  "errors": [
+    {"status": 422, "code": "HISTORY_STATUS_CONTRACT_UNSUPPORTED", "reset_page": false},
+    {"status": 422, "code": "HISTORY_UNKNOWN_FILTER", "when": "legacy/no opt-in status_group remains outside old allowlist", "reset_page": false},
+    {"status": 422, "code": "HISTORY_STATUS_GROUP_INVALID", "reset_page": false},
+    {"status": 422, "code": "HISTORY_STATUS_FILTER_AMBIGUOUS", "reset_page": false},
+    {"status": 422, "code": "HISTORY_STATUS_OPERATION_UNSUPPORTED", "reset_page": false},
+    {"status": 422, "code": "HISTORY_STATUS_GROUP_NOT_APPLICABLE", "reset_page": false},
+    {"status": 403, "code": "HISTORY_STATUS_GROUP_FORBIDDEN", "reset_page": false},
+    {"status": 503, "code": "HISTORY_STATUS_GROUP_SOURCE_UNAVAILABLE", "reset_page": false},
+    {"status": 422, "code": "HISTORY_CURSOR_INVALID", "reset_page": true},
+    {"status": 422, "code": "HISTORY_CURSOR_SCOPE_MISMATCH", "reset_page": true},
+    {"status": 422, "code": "HISTORY_STATUS_MEMBERSHIP_STALE", "reset_page": true}
+  ],
+  "error_envelope": {
+    "success": false,
+    "error_code": "same stable code as error.code",
+    "error": {"code": "stable code from errors above", "details": []},
+    "meta": {"request_id": "matches X-Request-ID response header", "timestamp": "existing RFC3339 error response timestamp"},
+    "note": "reset_page in the schema is client guidance by code, not an extra response field; errors do not advertise a successful group capability. Existing auth/warehouse/tenant/source errors remain unchanged, including HISTORY_TENANCY_UNRESOLVED 503."
+  },
+  "legacy_validation": "Do not allow nullable total or status_group_evidence solely because a field happens to exist. Require new header opt-in request and validated contract/revision/scope/options/evidence. Legacy parser stays strict.",
+  "fixtures": "Generated actual isolated HTTP test responses under R1_BE_CANDIDATE_FIXTURES/sqlite and /postgres; fixture index includes SHA256. Synthetic isolated actors, UUIDs, cursors and frozen clock, not live DEV or native smoke. Root-level earlier fixtures are not the final driver-specific set.",
+  "unsupported_r1": ["DOCUMENT PROCESSING", "WARRANTY RECORDED"],
+  "boundaries": ["No git commit/push/release/deploy", "No schema/backfill", "No QA login/mint token", "No live business or push", "CI OFF", "row29 OPEN; row33 pending until acceptance"]
+}

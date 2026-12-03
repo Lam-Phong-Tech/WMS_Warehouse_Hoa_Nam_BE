@@ -204,6 +204,15 @@ final class AndroidTestCanary
             && $n->delivery_dispatch_key === hash('sha256', $this->dispatchKey($m));
     }
 
+    /** Operational metadata TEST uses the same existing native binding proof, never a fake login. */
+    public function metadataBindingAllowed(array $manifest, object $binding, object $installation): bool
+    {
+        $active = $this->active();
+
+        return $active !== null && $active['run_id'] === $manifest['run_id']
+            && $this->bindingMatches($active, $binding, $installation);
+    }
+
     private function bindingMatches(array $m, object $b, object $i): bool
     {
         $u = User::find($m['user_id']);

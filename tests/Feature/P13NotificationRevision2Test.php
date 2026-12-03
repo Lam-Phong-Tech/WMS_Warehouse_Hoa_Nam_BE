@@ -96,18 +96,22 @@ class P13NotificationRevision2Test extends TestCase
             $payload = [$subjectType === 'stock_document' ? 'document_id' : 'case_id' => $id, 'warehouse_id' => $warehouse->id];
             $recipient = $this->notice($user, ['event_key' => $event, 'subject_type' => $subjectType,
                 'subject_id' => $id, 'title' => 'Misleading text is not a route', 'payload' => $payload]);
+            $subject = P13NotificationPresentation::subject($recipient);
+            $this->assertSame($businessType, $subject['business_type']);
+            $this->assertSame('/api/v1/mini-app/'.$path.'/'.$id, $subject['read_target']['path']);
+            $this->assertNull($subject['web_url']);
+            $this->assertTrue($subject['requires_subject_revalidation']);
+            // Mapping is not authorization: the HTTP reader must still redact a permissionless recipient.
             $this->getJson(self::BASE.'/'.$recipient->id, $this->headers($token))->assertOk()
-                ->assertJsonPath('data.id', $recipient->id)->assertJsonPath('data.subject.business_type', $businessType)
-                ->assertJsonPath('data.subject.read_target.path', '/api/v1/mini-app/'.$path.'/'.$id)
-                ->assertJsonPath('data.subject.web_url', null)->assertJsonPath('data.read_at', null)
-                ->assertJsonPath('data.subject.requires_subject_revalidation', true);
+                ->assertJsonPath('data.id', $recipient->id)->assertJsonPath('data.content_access', 'DENIED')
+                ->assertJsonPath('data.subject', null)->assertJsonPath('data.read_at', null);
         }
         $this->getJson('/api/v1/mini-app/inbound-documents/'.Str::uuid(), $this->headers($token))->assertForbidden();
     }
 
     public function test_missing_warehouse_unknown_events_and_mismatched_ids_never_invent_navigation(): void
     {
-        [$user, $token] = $this->actor();
+        [$user, $token] = $this->actor([...self::PERMISSIONS, 'warranty.view']);
         $id = (string) Str::uuid();
         $notice = $this->notice($user, ['event_key' => 'warranty.case_created', 'subject_type' => 'warranty_case',
             'subject_id' => $id, 'payload' => ['case_id' => $id]]);

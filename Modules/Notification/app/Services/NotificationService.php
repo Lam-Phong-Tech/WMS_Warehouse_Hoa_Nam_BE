@@ -13,6 +13,7 @@ use Modules\Auth\Models\User;
 use Modules\Auth\Support\ProfilePreferences;
 use Modules\Notification\Delivery\NotificationDeliveryPolicy;
 use Modules\Notification\Delivery\NotificationOutbox;
+use Modules\Notification\Delivery\SafePushReference;
 use Modules\Notification\Events\NotificationPushed;
 use Modules\Notification\Mail\ProfileNotificationMail;
 use Modules\Notification\Models\Notification;
@@ -143,7 +144,11 @@ class NotificationService
                 ]);
 
                 if ($sourceSnapshot !== []) {
-                    DB::table('notification_source_snapshots')->insert(['notification_id' => $notification->id, ...$sourceSnapshot]);
+                    unset($sourceSnapshot[SafePushReference::COLUMN]);
+                    $reference = Schema::hasColumn(SafePushReference::TABLE, SafePushReference::COLUMN)
+                        ? [SafePushReference::COLUMN => (($snapshot = SafePushReference::capture($notification)) === null
+                            ? null : json_encode($snapshot, JSON_THROW_ON_ERROR))] : [];
+                    DB::table('notification_source_snapshots')->insert(['notification_id' => $notification->id, ...$sourceSnapshot, ...$reference]);
                 }
 
                 if ($historyIds !== []) {

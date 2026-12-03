@@ -13,9 +13,12 @@ use Illuminate\Validation\Rule;
 use Modules\Auth\Models\User;
 use Modules\Auth\Support\StableAuthSession;
 use Modules\Auth\Support\WarehouseContext;
+use Modules\Warehouse\Services\ProductIdentityResolver;
+use Modules\Warehouse\Services\ProductQrPayloadParser;
 use Modules\Warehouse\Support\P06CatalogReadModel;
 use Modules\Warehouse\Support\P06ComponentIssueLinks;
 use Modules\Warehouse\Support\P06ReadSnapshot;
+use Modules\Warehouse\Support\P09WarrantyScope;
 use Modules\Warehouse\Support\PvRelations;
 use Modules\Warehouse\Support\WarrantyWarehouseScope;
 
@@ -160,6 +163,66 @@ final class P06CatalogController extends Controller
     public function item(Request $request, string $id): JsonResponse
     {
         return $this->detail($request, $id, true);
+    }
+
+    /** Internal lookup writer admission; reuses the existing catalog owner scope. */
+    public function lookupSnapshot(Request $request, string $warehouseId, string $rawCode, array $trustedScope): array
+    {
+        $scope = $this->scope($request, $warehouseId);
+        $code = strtoupper(trim($rawCode));
+        if (! preg_match('/\A(?:HN1\|SKU=[A-Z0-9._-]+\|ITEM=[A-Z0-9._-]+(?:\|SER=[A-Z0-9._-]+)?|[A-Z0-9][A-Z0-9._-]{1,149})\z/D', $code)
+            || preg_match('/TOKEN|PASSWORD|SECRET|BEARER|AUTHORIZATION|COOKIE|^EYJ/', $code)) {
+            ApiError::abort(422, 'LOOKUP_CODE_FORMAT_UNSAFE', 'Mã không thuộc định dạng định danh được phép lưu.');
+        }
+        $payload = app(ProductQrPayloadParser::class)->parse($code);
+        if (! $payload->isValid()) {
+            ApiError::abort(422, 'LOOKUP_CODE_INVALID', 'Mã tra cứu không hợp lệ.');
+        }
+        $unique = $payload->isComposite() ? $payload->itemUnique : $payload->normalizedCodeValue;
+        if (DB::table('physical_codes')->where('code_value', $unique)->where('status', 'ACTIVE')->count() > 1
+            || DB::table('item_instances')->where('serial_number', $unique)->count() > 1) {
+            ApiError::abort(409, 'LOOKUP_IDENTITY_AMBIGUOUS', 'Định danh có nhiều nguồn; không chọn tùy ý.');
+        }
+        $item = app(ProductIdentityResolver::class)->findItemByUnique((string) $unique);
+        if ($payload->isComposite() && ($item === null
+            || ! DB::table('sku')->where('sku_id', $item->sku_id)->where('sku_code', $payload->skuCode)->exists()
+            || ($payload->serialNumber !== null && ! in_array($payload->serialNumber, [$unique, $item->serial_number], true)))) {
+            ApiError::abort(422, 'LOOKUP_IDENTITY_MISMATCH', 'Mã và định danh hiện vật chưa khớp.');
+        }
+        if ($item !== null) {
+            $row = $this->requireCard($scope, (string) $item->item_id, true);
+            $pc = DB::table('physical_codes')->where('code_value', $unique)->where('status', 'ACTIVE')
+                ->where('assigned_object_type', 'ITEM')->where('assigned_object_id', $item->item_id)->first();
+        } else {
+            $skuIds = DB::table('sku')->where('sku_code', $code)->pluck('sku_id');
+            if ($skuIds->count() !== 1) {
+                ApiError::abort(404, 'LOOKUP_TARGET_NOT_FOUND', 'Không xác minh được một đối tượng tra cứu duy nhất.');
+            }
+            $row = $this->requireCard($scope, (string) $skuIds[0], false);
+            $pc = null;
+        }
+        $kind = $item === null ? 'SKU' : 'ITEM';
+        $id = (string) ($item === null ? $row->sku_id : $row->item_id);
+        foreach (['sku' => ['sku_id', (string) $row->sku_id], ...($item === null ? [] : ['item_instances' => ['item_id', $id]])] as $table => [$column, $identity]) {
+            $query = DB::table($table.' as t')->where('t.'.$column, $identity);
+            P09WarrantyScope::isolate($query, $table, 't', $trustedScope);
+            if (! $query->exists()) {
+                ApiError::abort(404, 'LOOKUP_TARGET_NOT_FOUND', 'Không tìm thấy đối tượng trong tổ chức hiện tại.');
+            }
+        }
+
+        return ['target_type' => $kind, 'target_id' => $id, 'sku_id' => (string) $row->sku_id,
+            'physical_code_id' => $pc?->physical_code_id,
+            'snapshot' => ['kind' => $kind, 'id' => $id, 'skuId' => (string) $row->sku_id,
+                'skuCode' => $row->sku_code, 'skuName' => $row->sku_name, 'skuType' => $row->sku_type,
+                'skuStatus' => $row->sku_status, 'unit' => $row->unit,
+                'serial' => $item === null ? null : $row->serial_number,
+                'itemCode' => $item === null ? null : $row->item_code,
+                'itemStatus' => $item === null ? null : $row->item_status,
+                'version' => $item === null ? $row->sku_version : $row->item_version,
+                'warehouseId' => $warehouseId, 'source' => 'SERVER_CATALOG_RESOLUTION_FROZEN_AT_LOOKUP',
+                'readTarget' => ['method' => 'GET', 'url' => '/api/v1/mini-app/catalog/'.($item === null ? 'skus/' : 'items/').$id,
+                    'requiredQuery' => ['warehouse_id' => $warehouseId], 'permissionRecheckedOnOpen' => true]]];
     }
 
     private function detail(Request $request, string $id, bool $item): JsonResponse

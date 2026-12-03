@@ -6,18 +6,28 @@ use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Foundation\Testing\RefreshDatabaseState;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
+use Modules\Auth\Models\Permission;
+use Modules\Auth\Models\Role;
 use Modules\Notification\Delivery\DeliverySender;
 use Modules\Notification\Delivery\FcmAccessTokenSource;
 use Modules\Notification\Delivery\FcmHttpSender;
 use Modules\Notification\Delivery\NotificationOutbox;
+use Modules\Notification\Delivery\NotificationPushContent;
+use Modules\Notification\Delivery\ReadbackNotificationTest;
+use Modules\Notification\Delivery\SafePushReference;
 use Modules\Notification\Events\NotificationPushed;
+use Modules\Notification\Models\NotificationRecipient;
 use Modules\Notification\Services\NotificationService;
+use Modules\Notification\Support\NotificationContentAccess;
+use Modules\Notification\Support\P13NotificationPresentation;
+use Modules\Warehouse\Models\Warehouse;
 use Tests\Feature\Concerns\PushDeliveryTestCase;
 
 class NotificationAndroidCanaryTest extends PushDeliveryTestCase
@@ -411,5 +421,129 @@ class NotificationAndroidCanaryTest extends PushDeliveryTestCase
         $this->assertSame(1, DB::table('notification_recipients')->count());
         $this->assertSame(1, DB::table('notification_deliveries')->count());
         $this->assertNull(DB::table('notification_recipients')->value('read_at'));
+    }
+
+    public function test_explicit_readback_is_one_targeted_test_not_a_fake_warehouse_event_and_not_replayed(): void
+    {
+        $t = $this->target();
+        $m = $this->activate($t);
+        $reg = $this->registerTarget($t);
+        [$wh, $doc] = $this->readbackOwner($t);
+        $before = DB::table('stock_documents')->where('id', $doc)->first();
+        $service = app(ReadbackNotificationTest::class);
+        $preview = $service->preview($t['user']->user_id, $wh, $doc);
+        $this->assertFalse($preview['will_enqueue']);
+        $this->assertFalse($preview['business_event_claimed']);
+        $this->assertDatabaseCount('notifications', 0);
+        Event::fake([NotificationPushed::class]);
+        Mail::fake();
+        $key = (string) Str::uuid();
+        $result = $service->create($t['user']->user_id, $wh, $doc, $reg, 1, $key, $m['run_id']);
+        $this->assertTrue($result['will_enqueue']);
+        $this->assertFalse($result['provider_dispatch_performed_by_command']);
+        $this->assertSame('PX-20261128194848', $result['title']);
+        $this->assertSame(ReadbackNotificationTest::BODY, $result['body']);
+        $this->assertSame(0, $result['provider_attempts']);
+        $recipient = NotificationRecipient::findOrFail($result['recipient_id']);
+        $notice = $recipient->notification;
+        $this->assertSame('system.notification.test', $notice->event_key);
+        $this->assertSame('notification', $notice->source_module);
+        $this->assertNull($notice->subject_type);
+        $this->assertNull($notice->subject_id);
+        $this->assertSame($doc, SafePushReference::read($notice)['owner_id']);
+        $subject = P13NotificationPresentation::subject($recipient);
+        $this->assertSame('SIGNED_DEV_TEST_READBACK_OWNER', $subject['identity_source']);
+        $this->assertFalse($subject['business_event_claimed']);
+        $this->assertSame($preview['read_target'], $subject['read_target']);
+        $this->assertSame(['title' => $result['title'], 'body' => $result['body']], NotificationPushContent::forNotification($notice, $recipient->id, true));
+        $examples = getenv('FCM_SAFE_REF_EVIDENCE_DIR');
+        if (is_string($examples) && $examples !== '') {
+            file_put_contents($examples.'/dev-test-readback.json', json_encode([
+                'evidence_kind' => 'ISOLATED_NO_REAL_PROVIDER_NOT_LIVE_TEST',
+                'metadata' => $result, 'p13_subject' => $subject,
+                'wire_display' => NotificationPushContent::forNotification($notice, $recipient->id, true),
+            ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+        }
+        foreach ([$key, (string) Str::uuid()] as $another) {
+            try {
+                $service->create($t['user']->user_id, $wh, $doc, $reg, 1, $another, $m['run_id']);
+                $this->fail('A used TEST must remain check-only.');
+            } catch (HttpResponseException $error) {
+                $this->assertSame(409, $error->getResponse()->getStatusCode());
+            }
+        }
+        $sender = $this->sender();
+        $this->assertSame(1, app(NotificationOutbox::class)->drain($sender));
+        $this->assertSame([$reg], array_column($sender->seen, 'registration_id'));
+        $this->assertSame('PX-20261128194848', $sender->seen[0]['title']);
+        $this->assertSame(0, app(NotificationOutbox::class)->drain($sender));
+        $this->assertDatabaseCount('notifications', 1);
+        $this->assertDatabaseCount('notification_recipients', 1);
+        $this->assertDatabaseCount('notification_deliveries', 1);
+        $this->assertDatabaseCount('notification_delivery_test_receipts', 1);
+        $this->assertEquals($before, DB::table('stock_documents')->where('id', $doc)->first());
+        $this->assertDatabaseCount('stock_movements', 0);
+        Event::assertNotDispatched(NotificationPushed::class);
+        Mail::assertNothingOutgoing();
+        Http::assertNothingSent();
+    }
+
+    public function test_readback_rejects_off_stale_binding_wrong_owner_and_rechecks_revocation_before_drain(): void
+    {
+        $t = $this->target();
+        $m = $this->activate($t);
+        $reg = $this->registerTarget($t);
+        [$wh, $doc, $role] = $this->readbackOwner($t);
+        $service = app(ReadbackNotificationTest::class);
+        $call = fn (string $actor, int $version, string $run) => $service->create($actor, $wh, $doc, $reg, $version, (string) Str::uuid(), $run);
+        foreach ([(string) Str::uuid(), $t['user']->user_id] as $actor) {
+            try {
+                $call($actor, 2, $m['run_id']);
+                $this->fail('Wrong owner/version must fail.');
+            } catch (HttpResponseException $error) {
+                $this->assertSame(403, $error->getResponse()->getStatusCode());
+            }
+        }
+        file_put_contents($this->manifestFile, '{"enabled":false}');
+        try {
+            $call($t['user']->user_id, 1, $m['run_id']);
+            $this->fail('OFF canary must not create a TEST.');
+        } catch (HttpResponseException $error) {
+            $this->assertSame(409, $error->getResponse()->getStatusCode());
+        }
+        $this->assertDatabaseCount('notifications', 0);
+        $this->activate($t, $m);
+        $result = $call($t['user']->user_id, 1, $m['run_id']);
+        $role->permissions()->detach();
+        $t['user']->increment('version');
+        $recipient = NotificationRecipient::findOrFail($result['recipient_id']);
+        $this->assertSame('TEST_OWNER_UNAVAILABLE', P13NotificationPresentation::subject($recipient)['mapping_status']);
+        $this->assertFalse(NotificationContentAccess::allows($t['user']->fresh(), $recipient->notification));
+        $sender = $this->sender();
+        $this->assertSame(0, app(NotificationOutbox::class)->drain($sender));
+        $this->assertSame([], $sender->seen);
+        $this->assertDatabaseCount('stock_movements', 0);
+        Http::assertNothingSent();
+    }
+
+    private function readbackOwner(array $t): array
+    {
+        $wh = Warehouse::where('status', 'ACTIVE')->first() ?? Warehouse::create([
+            'code' => 'READBACK-TEST', 'name' => 'Isolated readback TEST warehouse', 'status' => 'ACTIVE',
+        ]);
+        $role = Role::create(['role_code' => 'READBACK_'.Str::upper(Str::random(8)), 'role_name' => 'Isolated TEST read', 'scope_type' => 'WAREHOUSE', 'status' => 'ACTIVE']);
+        foreach (['outbound.view', 'documents.read'] as $key) {
+            $p = Permission::firstOrCreate(['permission_key' => $key], ['permission_name' => $key, 'scope_type' => 'FUNCTION', 'status' => 'ACTIVE']);
+            $role->permissions()->attach($p->permission_id, ['role_permission_id' => (string) Str::uuid()]);
+        }
+        $t['user']->roles()->attach($role->role_id, ['user_role_id' => (string) Str::uuid(), 'scope_ref' => $wh->id]);
+        $t['user']->increment('version');
+        $doc = (string) Str::uuid();
+        DB::table('stock_documents')->insert(['id' => $doc, 'doc_type' => 'issue', 'doc_no' => 'PX-20261128194848', 'doc_date' => '2026-11-28',
+            'status' => 'DRAFT', 'src_warehouse_id' => $wh->id, 'recipient_name' => 'Isolated TEST recipient',
+            'created_by' => $t['user']->user_id, 'updated_by' => $t['user']->user_id, 'create_idempotency_key' => (string) Str::uuid(),
+            'version' => 1, 'created_at' => now(), 'updated_at' => now()]);
+
+        return [$wh->id, $doc, $role];
     }
 }

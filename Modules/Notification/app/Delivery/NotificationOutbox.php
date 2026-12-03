@@ -174,6 +174,8 @@ final class NotificationOutbox
                 continue;
             }
             $data = ['contract' => DeliveryConfig::CONTRACT, 'delivery_id' => $row->id, 'recipient_id' => (string) $r->id, 'registration_id' => $b->id, 'binding_version' => (string) $row->binding_version, 'expires_at' => CarbonImmutable::parse($row->expires_at)->utc()->toIso8601String()];
+            // Historical title/body, payload and free-form document numbers never enter push display text.
+            $data += NotificationPushContent::forNotification($r->notification, (string) $r->id, config('notification_delivery.tier') === 'dev-test');
             try {
                 $result = $sender->send(Crypt::decryptString($b->token_ciphertext), $data);
             } catch (Throwable $e) {

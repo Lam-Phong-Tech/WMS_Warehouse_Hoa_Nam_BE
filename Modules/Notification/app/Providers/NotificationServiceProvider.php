@@ -7,6 +7,7 @@ use Illuminate\Console\Scheduling\Schedule;
 use Modules\Notification\Console\Commands\BackfillNotificationActorsCommand;
 use Modules\Notification\Console\Commands\DrainNotificationDeliveries;
 use Modules\Notification\Console\Commands\MonitorNotificationBurst;
+use Modules\Notification\Console\Commands\PreviewReadbackNotification;
 use Modules\Notification\Console\Commands\PruneNotificationDeliveryStateCommand;
 use Modules\Notification\Console\Commands\PruneNotificationRecipientsCommand;
 use Modules\Notification\Delivery\FcmAccessTokenSource;
@@ -35,6 +36,7 @@ class NotificationServiceProvider extends HttpLeanModuleServiceProvider
         PruneNotificationDeliveryStateCommand::class,
         PruneNotificationRecipientsCommand::class,
         MonitorNotificationBurst::class,
+        PreviewReadbackNotification::class,
     ];
 
     /**

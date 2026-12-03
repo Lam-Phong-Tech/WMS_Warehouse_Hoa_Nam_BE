@@ -27,8 +27,12 @@ final class FcmHttpSender implements DeliverySender
         if (! app(DeliveryConfig::class)->transportReady()) {
             return $this->out('CONFIGURATION_ERROR');
         }
-        $allowed = ['contract', 'delivery_id', 'recipient_id', 'registration_id', 'binding_version', 'expires_at'];
-        if (array_diff(array_keys($data), $allowed) !== [] || array_diff($allowed, array_keys($data)) !== [] || ($data['contract'] ?? null) !== DeliveryConfig::CONTRACT) {
+        $required = ['contract', 'delivery_id', 'recipient_id', 'registration_id', 'binding_version', 'expires_at'];
+        $allowed = [...$required, 'title', 'body'];
+        if (array_diff(array_keys($data), $allowed) !== [] || array_diff($required, array_keys($data)) !== [] || ($data['contract'] ?? null) !== DeliveryConfig::CONTRACT) {
+            return $this->out('REJECTED');
+        }
+        if ((array_key_exists('title', $data) || array_key_exists('body', $data)) && ! NotificationPushContent::validPair($data, config('notification_delivery.tier') === 'dev-test')) {
             return $this->out('REJECTED');
         }
         foreach (['delivery_id', 'recipient_id', 'registration_id'] as $k) {
@@ -45,6 +49,14 @@ final class FcmHttpSender implements DeliverySender
         try {
             $expiry = CarbonImmutable::parse($data['expires_at']);
         } catch (Throwable) {
+            return $this->out('REJECTED');
+        }
+        // Route-only callers remain compatible; every new wire packet carries safe display text.
+        // This prevents older Web workers resolving private stored text as a display fallback.
+        if (! array_key_exists('title', $data) && ! array_key_exists('body', $data)) {
+            $data += NotificationPushContent::neutral();
+        }
+        if (! NotificationPushContent::validPair($data, config('notification_delivery.tier') === 'dev-test')) {
             return $this->out('REJECTED');
         }
         $project = (string) config('notification_delivery.project_id');
@@ -66,6 +78,10 @@ final class FcmHttpSender implements DeliverySender
         $ttl = min(3600, $expiry->getTimestamp() - now()->getTimestamp());
         if ($ttl <= 0) {
             return $this->out('EXPIRED');
+        }
+        // OAuth may have blocked while access or the typed owner changed.
+        if (! NotificationPushContent::validPair($data, config('notification_delivery.tier') === 'dev-test')) {
+            return $this->out('REJECTED');
         }
         if ($canary->configured() && ! $canary->providerAllowed($token, $data, 1, $lease)) {
             return $this->out('REJECTED');

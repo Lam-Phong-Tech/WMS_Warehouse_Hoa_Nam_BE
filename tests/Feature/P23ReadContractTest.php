@@ -206,7 +206,11 @@ final class P23ReadContractTest extends TestCase
         $this->getJson($this->url('warranty-cases/'.$one.'/events', $warehouse->id, ['per_page' => 1, 'sort' => 'event_at_asc']), $this->headers($token))
             ->assertOk()->assertJsonPath('data.0.event_id', $old)->assertJsonPath('meta.latest_recorded_event_id', $latest)
             ->assertJsonPath('data.0.message', null)->assertJsonPath('data.0.message_redacted', true)
-            ->assertJsonPath('data.0.actor.user_id', $user->user_id)->assertJsonPath('data.0.actor.display_name', null);
+            ->assertJsonPath('data.0.actor.user_id', $user->user_id)
+            ->assertJsonPath('data.0.actor.user_id_source', 'warranty_event.created_by')
+            ->assertJsonPath('data.0.actor.display_name', $user->display_name)
+            ->assertJsonPath('data.0.actor.display_name_status', 'CURRENT_DIRECTORY_LABEL_NOT_HISTORICAL_SNAPSHOT')
+            ->assertJsonPath('data.0.actor.display_name_source', 'app_user.display_name');
     }
 
     public function test_read_calls_do_not_write_business_data_or_expose_raw_secrets(): void

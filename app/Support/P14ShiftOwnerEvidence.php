@@ -6,6 +6,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Modules\AuditLog\Services\AuditLogger;
+use Modules\Warehouse\Http\Controllers\LookupScanSessionController;
 use Modules\Warehouse\Services\AttachmentUploadReceipts;
 use Modules\Warehouse\Services\MiniAppDraftService;
 use Modules\Warehouse\Services\P19ComponentCommand;
@@ -17,6 +18,55 @@ use Modules\Warehouse\Support\P19CommandScope;
 /** Verify existing native receipts; never save, replay or synthesize an owner result. */
 final class P14ShiftOwnerEvidence
 {
+    public static function lookup(Request $request, array $body, object $shift, int $httpStatus): ?array
+    {
+        if (! $request->isMethod('POST') || $request->route()?->uri() !== 'api/v1/mini-app/scan-sessions/lookup'
+            || $request->header('X-Lookup-Scan-Contract') !== LookupScanSessionController::CONTRACT) {
+            return null;
+        }
+        $receipt = data_get($body, 'data.receipt');
+        if (! is_array($receipt) && ($httpStatus < 200 || $httpStatus >= 300)) {
+            return null; // A pre-admission denial is not a terminal native receipt.
+        }
+        $key = strtolower((string) $request->header('Idempotency-Key'));
+        $session = strtolower((string) $request->input('session_id'));
+        $state = $receipt['state'] ?? null;
+        if (! in_array($state, ['SUCCEEDED', 'REJECTED'], true) && ($httpStatus === 202 || $httpStatus >= 400)) {
+            return null; // Preserve uncertainty; it is never a durable rejection proof.
+        }
+        if (! Str::isUuid($key) || ! Str::isUuid($session) || strtolower((string) $request->header('X-Request-ID')) !== $key
+            || ! in_array($state, ['SUCCEEDED', 'REJECTED'], true)
+            || ($state === 'SUCCEEDED' ? $httpStatus !== 201 : ($httpStatus < 400 || $httpStatus >= 500))) {
+            self::invalid('LOOKUP_TERMINAL_RECEIPT_INVALID');
+        }
+        $native = DB::table(LookupScanSessionController::TABLE)->where('request_id', $key)
+            ->where('actor_id', $shift->actor_id)->where('auth_session_id', $shift->auth_session_id)
+            ->where('warehouse_id', $shift->warehouse_id)->where('session_id', $session)->first();
+        $saved = $native === null ? null : json_decode($native->response_body ?? '', true);
+        if ($native === null || $native->state !== $state || (int) $native->response_status !== $httpStatus
+            || data_get($saved, 'data.receipt') !== $receipt
+            || ! hash_equals($native->request_hash, LookupScanSessionController::requestHash($request->json()->all()))) {
+            self::invalid('LOOKUP_NATIVE_RECEIPT_MISMATCH');
+        }
+        if ($state === 'SUCCEEDED') {
+            $batch = DB::table('scan_batches')->where('scan_batch_id', $session)->where('warehouse_id', $shift->warehouse_id)
+                ->where('created_by', $shift->actor_id)->where('source_type', 'LOOKUP')->exists();
+            $event = DB::table('scan_record_events')->where('scan_event_id', $native->event_id)->where('scan_batch_id', $session)
+                ->where('result_status', 'RESOLVED')->where('resolved_object_type', $native->target_type)->where('resolved_object_id', $native->target_id)->exists();
+            if (! $batch || ! $event) {
+                self::invalid('LOOKUP_OWNER_EVENT_MISMATCH');
+            }
+        } elseif ($native->event_id !== null || DB::table('scan_batches')->where('scan_batch_id', $session)->exists()
+            || DB::table('scan_record_events')->where('scan_batch_id', $session)->exists()) {
+            self::invalid('LOOKUP_REJECTION_HAS_EVENT');
+        }
+
+        return ['protocol' => LookupScanSessionController::CONTRACT, 'command' => 'LOOKUP',
+            'native_request_id' => $key, 'lookup_session_id' => $session, 'event_id' => $native->event_id,
+            'native_outcome' => $state, 'version' => 1, 'receipt_sha256' => hash('sha256', json_encode($receipt, JSON_THROW_ON_ERROR)),
+            'business_id' => null, 'journal_kind' => $state === 'REJECTED' ? 'OWNER_REJECTED' : 'OWNER_REQUEST'];
+    }
+
     public static function p03(Request $request, array $body, object $shift): ?array
     {
         $path = $request->path();

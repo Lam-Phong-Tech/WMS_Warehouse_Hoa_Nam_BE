@@ -1,6 +1,7 @@
 <?php
 
 use Illuminate\Support\Facades\Route;
+use Modules\Warehouse\Http\Controllers\LookupScanSessionController;
 use Modules\Warehouse\Http\Controllers\MiniAppWarrantyController;
 use Modules\Warehouse\Http\Controllers\P20ComponentHistoryController;
 use Modules\Warehouse\Http\Controllers\P23ScanSessionController;
@@ -16,3 +17,10 @@ Route::prefix('v1/mini-app')->middleware(['auth:api', 'permission:warranty.view|
 Route::get('v1/mini-app/scan-sessions', [P23ScanSessionController::class, 'index'])
     ->middleware(['auth:api', 'permission:history.read', 'permission:inventory.view'])
     ->name('p23.scan-sessions.read');
+
+Route::prefix('v1/mini-app/scan-sessions/lookup')
+    ->middleware(['auth:api', 'permission:history.read', 'permission:inventory.view', 'permission:sku.view', 'permission:inventory.trace', 'throttle:60,1'])
+    ->group(function (): void {
+        Route::post('', [LookupScanSessionController::class, 'store'])->name('p23.lookup.record');
+        Route::get('requests/{requestId}', [LookupScanSessionController::class, 'reconcile'])->whereUuid('requestId')->name('p23.lookup.request');
+    });
