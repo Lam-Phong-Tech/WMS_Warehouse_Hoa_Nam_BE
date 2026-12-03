@@ -81,6 +81,11 @@ jobs:
           vendor/bin/phpunit --configuration=.ci-phpunit.pgsql.xml \
             tests/Feature/InboundSupplierFieldTest.php \
             tests/Feature/InboundQrLabelsTest.php \
+            tests/Feature/P23LookupScanWriterTest.php \
+            tests/Feature/P23LookupShiftOwnerTest.php \
+            tests/Feature/P23SessionV4Test.php \
+            tests/Feature/NotificationSafeOwnerReferenceTest.php \
+            tests/Feature/NotificationDeliveryOutboxTest.php \
             tests/Feature/P04InboundContractTest.php \
             tests/Feature/AuthSessionPersistenceTest.php \
             tests/Feature/ProfileSelfServiceTest.php \
