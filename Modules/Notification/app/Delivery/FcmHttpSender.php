@@ -7,7 +7,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Throwable;
 
-final class FcmHttpSender implements DeliverySender
+final class FcmHttpSender implements AppleDeliverySender
 {
     public function __construct(private readonly FcmAccessTokenSource $tokens) {}
 
@@ -22,7 +22,18 @@ final class FcmHttpSender implements DeliverySender
         return $this->transmit($token, $data, true);
     }
 
-    private function transmit(string $token, array $data, bool $validation): array
+    public function sendApple(string $token, array $data): array
+    {
+        return $this->transmit($token, $data, false, true);
+    }
+
+    /** Google validation is not an actual device delivery. */
+    public function validateApple(string $token, array $data): array
+    {
+        return $this->transmit($token, $data, true, true);
+    }
+
+    private function transmit(string $token, array $data, bool $validation, bool $apple = false): array
     {
         if (! app(DeliveryConfig::class)->transportReady()) {
             return $this->out('CONFIGURATION_ERROR');
@@ -86,9 +97,22 @@ final class FcmHttpSender implements DeliverySender
         if ($canary->configured() && ! $canary->providerAllowed($token, $data, 1, $lease)) {
             return $this->out('REJECTED');
         }
+        $message = ['token' => $token, 'data' => $data];
+        if ($apple) {
+            // TestFlight uses production APNs. Exact topic, finite display pair,
+            // original routing strings and absolute expiry; no stored private text.
+            $message['apns'] = ['headers' => ['apns-topic' => DeliveryConfig::IOS_BUNDLE,
+                'apns-push-type' => 'alert', 'apns-priority' => '10',
+                'apns-expiration' => (string) min($expiry->getTimestamp(), now()->getTimestamp() + $ttl),
+                'apns-collapse-id' => $data['delivery_id']],
+                'payload' => ['aps' => ['alert' => ['title' => $data['title'], 'body' => $data['body']], 'sound' => 'default']]];
+        } else {
+            $message['android'] = ['priority' => 'HIGH', 'ttl' => $ttl.'s'];
+            $message['webpush'] = ['headers' => ['TTL' => (string) $ttl, 'Urgency' => 'high']];
+        }
         try {
             $r = Http::withToken($access)->acceptJson()->connectTimeout(5)->timeout(15)->post('https://fcm.googleapis.com/v1/projects/'.$project.'/messages:send', [
-                'validateOnly' => $validation, 'message' => ['token' => $token, 'data' => $data, 'android' => ['priority' => 'HIGH', 'ttl' => $ttl.'s'], 'webpush' => ['headers' => ['TTL' => (string) $ttl, 'Urgency' => 'high']]],
+                'validateOnly' => $validation, 'message' => $message,
             ]);
         } catch (Throwable) {
             return $this->out('UNKNOWN');

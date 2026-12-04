@@ -1,0 +1,82 @@
+name: iOS notification candidate verification
+on:
+  push:
+    branches: [codex/ios-notifications-20261204]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ios-notification-candidate-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  isolated-regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        database: [sqlite, pgsql]
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: hn_fcm_test
+          POSTGRES_PASSWORD: isolated-ci-fixture-only
+          POSTGRES_DB: hn_fcm_test_20261105
+        ports: ['55437:5432']
+        options: >-
+          --health-cmd "pg_isready -U hn_fcm_test -d hn_fcm_test_20261105"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      APP_ENV: testing
+      APP_DEBUG: 'false'
+      CACHE_STORE: array
+      SESSION_DRIVER: array
+      QUEUE_CONNECTION: sync
+      MAIL_MAILER: array
+      BROADCAST_CONNECTION: 'null'
+      DB_CONNECTION: ${{ matrix.database }}
+      DB_HOST: 127.0.0.1
+      DB_PORT: '55437'
+      DB_DATABASE: ${{ matrix.database == 'pgsql' && 'hn_fcm_test_20261105' || ':memory:' }}
+      DB_USERNAME: hn_fcm_test
+      DB_PASSWORD: isolated-ci-fixture-only
+      DB_URL: ''
+      WARRANTY_PHOTO_DISK: local
+      WARRANTY_VIDEO_DISK: local
+      DOCUMENT_ATTACHMENT_DISK: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962
+        with:
+          php-version: '8.3'
+          extensions: mbstring, intl, zip, gd, bcmath, sqlite3, pdo_sqlite, pdo_pgsql
+          coverage: none
+          tools: composer:v2
+      - name: Install locked dependencies without live environment
+        run: composer install --no-interaction --prefer-dist --no-progress --no-scripts
+      - name: Verify exact candidate on isolated database only
+        run: |
+          set -euo pipefail
+          test ! -f .env
+          mkdir -p candidate-evidence
+          printf '%s' "$GITHUB_SHA" > candidate-evidence/source-sha.txt
+          php vendor/bin/phpunit \
+            tests/Feature/NotificationIosDeliveryTest.php \
+            tests/Feature/NotificationDeliveryRegistrationTest.php \
+            tests/Feature/NotificationFcmTransportTest.php \
+            tests/Feature/NotificationDeliveryOutboxTest.php \
+            tests/Feature/NotificationAndroidCanaryTest.php \
+            tests/Feature/NotificationDeliverySelfTest.php \
+            tests/Feature/NotificationPushQueueTest.php \
+            tests/Feature/NotificationSafeOwnerReferenceTest.php \
+            tests/Unit/NotificationPushContentPolicyTest.php \
+            --log-junit candidate-evidence/notification-${{ matrix.database }}.xml
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ios-notification-${{ matrix.database }}-${{ github.sha }}
+          path: candidate-evidence/
+          retention-days: 3

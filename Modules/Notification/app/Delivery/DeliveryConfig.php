@@ -6,6 +6,8 @@ use Illuminate\Support\Facades\Schema;
 
 final class DeliveryConfig
 {
+    public const IOS_BUNDLE = 'vn.info.lptech.wmshoanam';
+
     public const CONTRACT = 'notification-delivery-v1';
 
     public function status(): string
@@ -48,7 +50,7 @@ final class DeliveryConfig
         return 'CONFIGURED';
     }
 
-    public function publicPayload(): array
+    public function publicPayload(?string $clientPlatform = null): array
     {
         $status = $this->status();
         $web = (array) config('notification_delivery.web_config', []);
@@ -59,7 +61,8 @@ final class DeliveryConfig
         return ['enabled' => $status === 'CONFIGURED', 'configuration_status' => $status, 'sender_verification' => 'NOT_IMPLIED_BY_CONFIGURATION',
             'project_id' => config('notification_delivery.project_id'), 'public_web_config' => $public,
             'vapid_public_key' => config('notification_delivery.vapid_public_key'), 'allowed_web_origins' => config('notification_delivery.allowed_web_origins', []),
-            'android_package' => config('notification_delivery.android_package'), 'platforms' => $webReady ? ['WEB', 'ANDROID'] : ['ANDROID'],
+            'android_package' => config('notification_delivery.android_package'), 'platforms' => array_merge($webReady ? ['WEB', 'ANDROID'] : ['ANDROID'], $clientPlatform === 'IOS' ? ['IOS'] : []),
+            ...($clientPlatform === 'IOS' ? ['ios_bundle' => self::IOS_BUNDLE, 'ios_wire' => 'notification-delivery-apns-alert-v1'] : []),
             'platform_readiness' => ['WEB' => $webReady ? 'CONFIGURED' : 'MISSING_WEB_CONFIGURATION', 'ANDROID' => 'CONFIGURED'],
             'self_test_enabled' => $this->selfTestEnabled()];
     }

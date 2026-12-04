@@ -177,7 +177,10 @@ final class NotificationOutbox
             // Historical title/body, payload and free-form document numbers never enter push display text.
             $data += NotificationPushContent::forNotification($r->notification, (string) $r->id, config('notification_delivery.tier') === 'dev-test');
             try {
-                $result = $sender->send(Crypt::decryptString($b->token_ciphertext), $data);
+                $token = Crypt::decryptString($b->token_ciphertext);
+                $result = $i->platform === 'IOS'
+                    ? ($sender instanceof AppleDeliverySender ? $sender->sendApple($token, $data) : ['state' => 'CONFIGURATION_ERROR', 'provider_id' => null])
+                    : $sender->send($token, $data);
             } catch (Throwable $e) {
                 $result = ['state' => 'UNKNOWN', 'provider_id' => null];
                 Log::warning('Notification provider outcome unknown', ['delivery_id' => $row->id, 'exception' => $e::class]);

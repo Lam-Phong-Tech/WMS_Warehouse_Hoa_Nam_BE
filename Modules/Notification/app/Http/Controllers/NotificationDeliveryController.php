@@ -20,7 +20,7 @@ final class NotificationDeliveryController extends Controller
     public function capabilities(Request $r, DeliveryConfig $config)
     {
         $family = P10SessionFamily::current($r->user(), true);
-        $data = $config->publicPayload();
+        $data = $config->publicPayload($r->header('X-Notification-Client-Platform'));
         $canary = app(AndroidTestCanary::class);
         if ($canary->configured()) {
             $admitted = $canary->requestAdmitted($r, $family) && $config->transportReady();
@@ -62,7 +62,7 @@ final class NotificationDeliveryController extends Controller
         if (array_diff(array_keys($input), ['platform', 'fcm_token', 'consent', 'expected_version']) !== [] || $r->query->count()) {
             ApiError::abort(422, 'NOTIFICATION_REGISTRATION_INVALID', 'Thông tin đăng ký thiết bị không hợp lệ.');
         }
-        $v = Validator::make($input, ['platform' => 'required|in:WEB,ANDROID', 'fcm_token' => 'required|string|min:20|max:4096', 'consent' => 'required|in:GRANTED', 'expected_version' => 'required|integer|min:0|max:9007199254740991']);
+        $v = Validator::make($input, ['platform' => 'required|in:WEB,ANDROID,IOS', 'fcm_token' => 'required|string|min:20|max:4096', 'consent' => 'required|in:GRANTED', 'expected_version' => 'required|integer|min:0|max:9007199254740991']);
         if ($v->fails() || ! is_int($input['expected_version'] ?? null) || preg_match('/[\x00-\x20\x7f]/', (string) ($input['fcm_token'] ?? ''))) {
             ApiError::abort(422, 'NOTIFICATION_REGISTRATION_INVALID', 'Thông tin đăng ký thiết bị không hợp lệ.');
         }
@@ -72,6 +72,9 @@ final class NotificationDeliveryController extends Controller
             ApiError::abort(403, 'NOTIFICATION_ORIGIN_DENIED', 'Nguồn đăng ký thiết bị chưa được phép.');
         }
         if ($input['platform'] === 'ANDROID' && $r->header('X-Notification-App-Package') !== config('notification_delivery.android_package')) {
+            ApiError::abort(403, 'NOTIFICATION_PACKAGE_DENIED', 'Ứng dụng đăng ký chưa được phép.');
+        }
+        if ($input['platform'] === 'IOS' && ($r->header('X-Notification-Client-Platform') !== 'IOS' || $r->header('X-Notification-App-Package') !== DeliveryConfig::IOS_BUNDLE)) {
             ApiError::abort(403, 'NOTIFICATION_PACKAGE_DENIED', 'Ứng dụng đăng ký chưa được phép.');
         }
         $input['expected_version'] = (int) $input['expected_version'];

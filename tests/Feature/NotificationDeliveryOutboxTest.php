@@ -49,6 +49,28 @@ class NotificationDeliveryOutboxTest extends PushDeliveryTestCase
         $this->assertTrue(Schema::hasTable('notification_deliveries'), 'Durable delivery outbox must be migrated in the isolated test DB.');
     }
 
+    public function test_ios_outbox_selects_apple_sender_without_changing_owner_or_read_state(): void
+    {
+        [$user, $token] = $this->actor();
+        $installation = (string) Str::uuid();
+        $headers = $this->headersFor($token, $this->proof()) + ['X-Notification-Client-Platform' => 'IOS', 'X-Notification-App-Package' => 'vn.info.lptech.wmshoanam'];
+        $this->putJson(self::BASE.'/installations/'.$installation, array_replace($this->body(), ['platform' => 'IOS']), $headers)->assertCreated();
+        $notification = app(NotificationService::class)->notify('user.account_changed', 'PRIVATE-TEST-CONTENT', 'PRIVATE-TEST-CONTENT', [(string) $user->user_id], sourceModule: 'auth', subjectType: 'user', subjectId: (string) $user->user_id, payload: ['user_id' => (string) $user->user_id], dispatchKey: 'ios-only-transport');
+        $sender = new class implements \Modules\Notification\Delivery\AppleDeliverySender {
+            public array $apple = [];
+            public function send(string $token, array $data): array {throw new \LogicException('iOS must not use Android/Web wire');}
+            public function sendApple(string $token, array $data): array {$this->apple[] = $data;return ['state' => 'PROVIDER_ACCEPTED', 'provider_id' => 'TEST-APPLE'];}
+        };
+        app(NotificationOutbox::class)->drain($sender);
+        $this->assertCount(1, $sender->apple);
+        $this->assertStringNotContainsString('PRIVATE-TEST-CONTENT', json_encode($sender->apple));
+        $this->assertSame('PROVIDER_ACCEPTED', DB::table('notification_deliveries')->value('state'));
+        $this->assertSame(1, (int) DB::table('notification_deliveries')->value('attempts'));
+        $this->assertNull(DB::table('notification_recipients')->where('notification_id', $notification->id)->value('read_at'));
+        app(NotificationOutbox::class)->drain($sender);
+        $this->assertCount(1, $sender->apple, 'No replay after provider acceptance');
+    }
+
     private function registered(): array
     {
         [$u,$t] = $this->actor();
