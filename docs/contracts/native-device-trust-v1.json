@@ -1,0 +1,10 @@
+{
+  "contract": "native-device-trust-v1",
+  "status": "candidate-not-deployed",
+  "rollout": {"trusted_device_enabled_required": true, "native_flag": "TRUSTED_DEVICE_NATIVE_ENABLED", "default": false, "scope": "all-body-transport-logins-no-client-opt-out", "existing_refresh_families_unchanged": true},
+  "requests": {"token_transport": "body", "stable_id": "X-Device-Id: UUIDv4", "trust_header_login_only": "X-WMS-Device-Trust: n1.<43 base64url characters>", "legacy_without_identity": "OTP-required-each-login-no-body-trust-issued"},
+  "challenge": {"endpoint": "POST /api/v1/auth/login", "result": "device_verification_required", "access_or_refresh_token": false, "binding": ["transport", "client_device_id"], "verification": "POST /api/v1/auth/device/verify", "resend": "POST /api/v1/auth/device/resend", "single_use": true},
+  "body_trust_after_verified_factor": ["contract", "account_key", "user_id", "client_device_id", "installation_id", "token", "expires_at"],
+  "account_key": "sha256(strtolower(trim(server-user-email)))",
+  "security": {"password_still_required": true, "mfa_still_required_when_enabled": true, "mfa_can_establish_device_trust_as_existing_web_policy": true, "native_token_accepted_as_web_cookie": false, "web_token_accepted_as_native_header": false, "native_storage": "Keychain-ThisDeviceOnly-or-Android-Keystore", "push_proof_reused": false, "physical_hardware_attestation_claimed": false, "new_schema": false}
+}

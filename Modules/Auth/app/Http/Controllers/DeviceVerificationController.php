@@ -10,6 +10,7 @@ use Illuminate\Http\Request;
 use Modules\AuditLog\Services\AuditLogger;
 use Modules\Auth\Support\AuthUserPayload;
 use Modules\Auth\Support\DeviceVerification;
+use Modules\Auth\Support\NativeDeviceTrust;
 use Modules\Auth\Support\RefreshTokenService;
 use Modules\Auth\Support\RefreshTokenTransport;
 use Modules\Auth\Support\TrustedDeviceService;
@@ -37,6 +38,7 @@ class DeviceVerificationController extends Controller
         $result = $this->deviceVerification->verify(
             (string) $validated['device_token'],
             (string) $validated['code'],
+            app(NativeDeviceTrust::class)->challengeBinding($request),
         );
 
         if (! $result['ok'] || $result['user'] === null || $result['installation_id'] === null) {
@@ -69,7 +71,12 @@ class DeviceVerificationController extends Controller
         $user = $result['user'];
         $installationId = $result['installation_id'];
 
-        $trust = $this->trustedDevices->trust($user, $installationId, $request);
+        $nativeTrust = app(NativeDeviceTrust::class);
+        $native = $nativeTrust->enabled($request);
+        if ($native) {
+            $nativeTrust->bindVerifiedInstallation($request, $user, $installationId);
+        }
+        $trust = $this->trustedDevices->trust($user, $installationId, $request, $native);
 
         $completed = $this->refreshTokens->completeLogin(
             $user,
@@ -91,7 +98,12 @@ class DeviceVerificationController extends Controller
             $this->tokenTransport->deliver($request, $response, $session['raw']);
         }
 
-        $response->headers->setCookie($trust['cookie']);
+        if ($trust['cookie'] !== null) {
+            $response->headers->setCookie($trust['cookie']);
+        }
+        if ($native) {
+            $nativeTrust->deliver($request, $response, $user, $trust['model'], $trust['raw_token']);
+        }
 
         $this->auditLogger->log(
             'DEVICE_TRUSTED',
@@ -124,7 +136,8 @@ class DeviceVerificationController extends Controller
         ]);
 
         try {
-            $result = $this->deviceVerification->resend((string) $validated['device_token']);
+            $result = $this->deviceVerification->resend((string) $validated['device_token'],
+                app(NativeDeviceTrust::class)->challengeBinding($request));
         } catch (Throwable) {
             return $this->respondError(
                 'Không thể gửi mã xác minh qua email lúc này. Vui lòng thử lại sau hoặc liên hệ quản trị viên.',

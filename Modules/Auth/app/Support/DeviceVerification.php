@@ -21,7 +21,7 @@ class DeviceVerification
     /**
      * @return array{device_token: string, masked_email: string, expires_in: int}
      */
-    public function issue(User $user, string $installationId, string $ip): array
+    public function issue(User $user, string $installationId, string $ip, ?array $binding = null): array
     {
         $deviceToken = Str::random(64);
         $ttl = max(60, (int) config('login_security.device_otp.challenge_ttl_seconds', 300));
@@ -36,6 +36,7 @@ class DeviceVerification
             'attempts' => 0,
             'ip' => $ip,
             'expires_at' => now()->getTimestamp() + $ttl,
+            ...($binding === null ? [] : ['binding' => $binding]),
         ], $ttl);
 
         Cache::put(
@@ -61,11 +62,21 @@ class DeviceVerification
      *     expired: bool
      * }
      */
-    public function verify(string $deviceToken, string $code): array
+    public function verify(string $deviceToken, string $code, ?array $binding = null): array
+    {
+        return Cache::lock($this->cacheKey($deviceToken).':guard', 10)->block(3,
+            fn () => $this->verifyOnce($deviceToken, $code, $binding));
+    }
+
+    private function verifyOnce(string $deviceToken, string $code, ?array $binding): array
     {
         $key = $this->cacheKey($deviceToken);
         $payload = Cache::get($key);
 
+        if (is_array($payload) && ! $this->bindingMatches($payload, $binding)) {
+            return ['ok' => false, 'user' => null, 'installation_id' => null,
+                'attempts_left' => 0, 'locked' => false, 'expired' => true];
+        }
         if (! is_array($payload) || (($payload['expires_at'] ?? 0) <= now()->getTimestamp())) {
             Cache::forget($key);
 
@@ -139,7 +150,13 @@ class DeviceVerification
     /**
      * @return array{ok: bool, expires_in: int, retry_after: int, rate_limited: bool, expired: bool}
      */
-    public function resend(string $deviceToken): array
+    public function resend(string $deviceToken, ?array $binding = null): array
+    {
+        return Cache::lock($this->cacheKey($deviceToken).':guard', 10)->block(3,
+            fn () => $this->resendOnce($deviceToken, $binding));
+    }
+
+    private function resendOnce(string $deviceToken, ?array $binding): array
     {
         $key = $this->cacheKey($deviceToken);
         $payload = Cache::get($key);
@@ -147,6 +164,10 @@ class DeviceVerification
         $cooldown = max(1, (int) config('login_security.device_otp.resend_cooldown_seconds', 60));
         $maxPerHour = max(1, (int) config('login_security.device_otp.max_per_hour', 5));
 
+        if (is_array($payload) && ! $this->bindingMatches($payload, $binding)) {
+            return ['ok' => false, 'expires_in' => 0, 'retry_after' => 0,
+                'rate_limited' => false, 'expired' => true];
+        }
         if (! is_array($payload) || (($payload['expires_at'] ?? 0) <= now()->getTimestamp())) {
             Cache::forget($key);
 
@@ -214,6 +235,15 @@ class DeviceVerification
             'rate_limited' => false,
             'expired' => false,
         ];
+    }
+
+    private function bindingMatches(array $payload, ?array $binding): bool
+    {
+        if (! array_key_exists('binding', $payload)) {
+            return true; // Existing cookie challenges retain their original contract.
+        }
+
+        return is_array($binding) && $payload['binding'] === $binding;
     }
 
     public function tokenHash(string $token): string

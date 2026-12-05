@@ -32,6 +32,7 @@ class RedactSensitiveLogContext
     private const MAX_DEPTH = 8;
 
     private const TOKEN_PATTERNS = [
+        '/\bn1\.[A-Za-z0-9_-]{43}\b/',
         // JWT: ba khúc base64url nối bằng dấu chấm, khúc đầu đủ dài để không
         // nhầm với version string kiểu 1.2.3.
         '/\b[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/',

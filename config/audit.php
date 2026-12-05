@@ -38,6 +38,8 @@ return [
         'secret',
         'api_key',
         'private_key',
+        'native_device_trust',
+        'x-wms-device-trust',
 
         // WWHN-222 (DEV222-P1-04): danh sách secret kỹ thuật ở trên không che
         // PII cá nhân/khách hàng. Chỉ thêm key cụ thể đã xác nhận là PII thật

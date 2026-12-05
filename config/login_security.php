@@ -25,6 +25,9 @@ return [
     ],
     'trusted_device' => [
         'enabled' => (bool) env('TRUSTED_DEVICE_ENABLED', false),
+        // Server-enforced for every body-transport login, including older clients.
+        // Enabling this never revokes existing access/refresh session families.
+        'native_enabled' => filter_var(env('TRUSTED_DEVICE_NATIVE_ENABLED', false), FILTER_VALIDATE_BOOL),
         'cookie_name_prefix' => (string) env('TRUSTED_DEVICE_COOKIE_PREFIX', 'wms_trusted_device_'),
         'cookie_path' => (string) env('TRUSTED_DEVICE_COOKIE_PATH', '/api/v1/auth'),
         'cookie_same_site' => (string) env('TRUSTED_DEVICE_COOKIE_SAME_SITE', 'lax'),

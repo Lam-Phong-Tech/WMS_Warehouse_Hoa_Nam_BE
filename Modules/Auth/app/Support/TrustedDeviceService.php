@@ -43,9 +43,26 @@ class TrustedDeviceService
         }
 
         $unwrapped = $this->unwrapCookieToken($rawToken);
-        if ($unwrapped === '') {
+        if ($unwrapped === '' || str_starts_with($unwrapped, 'n1.')) {
             return null;
         }
+
+        return $this->findByToken($email, $unwrapped);
+    }
+
+    /** Native trust is a separate credential bound to this account and client installation. */
+    public function findValidNative(string $email, ?string $rawToken, ?string $clientDeviceId): ?TrustedDevice
+    {
+        if ($clientDeviceId === null || ! is_string($rawToken)
+            || preg_match('/\An1\.[A-Za-z0-9_-]{43}\z/D', $rawToken) !== 1) {
+            return null;
+        }
+
+        return $this->findByToken($email, $rawToken, $clientDeviceId);
+    }
+
+    private function findByToken(string $email, string $rawToken, ?string $clientDeviceId = null): ?TrustedDevice
+    {
 
         $normalizedEmail = strtolower(trim($email));
         $user = User::query()
@@ -55,13 +72,16 @@ class TrustedDeviceService
             return null;
         }
 
-        $hash = hash('sha256', $unwrapped);
+        $hash = hash('sha256', $rawToken);
         $now = now();
 
         return TrustedDevice::query()
             ->where('user_id', $user->user_id)
             ->whereNull('revoked_at')
             ->where('expires_at', '>', $now)
+            ->when($clientDeviceId !== null, fn ($query) => $query->whereIn('installation_id',
+                DB::table('auth_client_installations')->select('id')->where('user_id', $user->user_id)
+                    ->where('client_device_id', $clientDeviceId)))
             ->where(function ($query) use ($hash, $now): void {
                 $query->where('token_hash', $hash)
                     ->orWhere(function ($q) use ($hash, $now): void {
@@ -74,11 +94,11 @@ class TrustedDeviceService
     }
 
     /**
-     * @return array{model: TrustedDevice, raw_token: string, cookie: Cookie}
+     * @return array{model: TrustedDevice, raw_token: string, cookie: ?Cookie}
      */
-    public function trust(User $user, string $installationId, Request $request): array
+    public function trust(User $user, string $installationId, Request $request, bool $native = false): array
     {
-        $rawToken = $this->generateRawToken();
+        $rawToken = $this->generateRawToken($native);
         $tokenHash = hash('sha256', $rawToken);
         $ttlDays = $this->ttlDaysFor($user);
         $now = now();
@@ -138,11 +158,11 @@ class TrustedDeviceService
         return [
             'model' => $model,
             'raw_token' => $rawToken,
-            'cookie' => $this->makeCookie($user->email, $rawToken, $ttlDays * 86400),
+            'cookie' => $native ? null : $this->makeCookie($user->email, $rawToken, $ttlDays * 86400),
         ];
     }
 
-    public function rotateIfNeeded(TrustedDevice $trust): ?string
+    public function rotateIfNeeded(TrustedDevice $trust, bool $native = false): ?string
     {
         $rotateAfterDays = max(1, (int) config('login_security.trusted_device.rotate_after_days', 7));
         $graceMinutes = max(1, (int) config('login_security.trusted_device.rotation_grace_minutes', 10));
@@ -160,7 +180,7 @@ class TrustedDeviceService
             return null;
         }
 
-        $newRaw = $this->generateRawToken();
+        $newRaw = $this->generateRawToken($native);
         $newHash = hash('sha256', $newRaw);
 
         $trust->forceFill([
@@ -213,9 +233,9 @@ class TrustedDeviceService
         return $this->makeCookie($email, '', -2628000);
     }
 
-    private function generateRawToken(): string
+    private function generateRawToken(bool $native = false): string
     {
-        return 'v1.'.rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
+        return ($native ? 'n1.' : 'v1.').rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
     }
 
     private function unwrapCookieToken(string $rawToken): string

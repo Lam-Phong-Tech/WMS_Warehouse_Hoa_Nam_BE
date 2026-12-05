@@ -11,6 +11,7 @@ use Modules\Auth\Models\User;
 use Modules\Auth\Support\AuthUserPayload;
 use Modules\Auth\Support\InstallationIdentity;
 use Modules\Auth\Support\MfaService;
+use Modules\Auth\Support\NativeDeviceTrust;
 use Modules\Auth\Support\RefreshTokenService;
 use Modules\Auth\Support\RefreshTokenTransport;
 use Modules\Auth\Support\TrustedDeviceService;
@@ -263,10 +264,13 @@ class MfaController extends Controller
             return $this->respondError('Mã xác thực không đúng.', [], 401, 'MFA_CODE_INVALID');
         }
 
-        $installation = app(InstallationIdentity::class)->resolve($request, $user);
+        $nativeTrust = app(NativeDeviceTrust::class);
+        $native = $nativeTrust->enabled($request);
+        $installation = app(InstallationIdentity::class)->resolve($request, $user, preferDeviceHeader: $native);
         $trustCookie = null;
-        if ($this->tokenTransport->mode($request) === RefreshTokenTransport::COOKIE) {
-            $issuedTrust = app(TrustedDeviceService::class)->trust($user, $installation['installation_id'], $request);
+        $issuedTrust = null;
+        if ($this->tokenTransport->mode($request) === RefreshTokenTransport::COOKIE || $native) {
+            $issuedTrust = app(TrustedDeviceService::class)->trust($user, $installation['installation_id'], $request, $native);
             $trustCookie = $issuedTrust['cookie'];
             $this->auditLogger->log(
                 'DEVICE_TRUSTED', 'trusted_device', $issuedTrust['model']->id, $user->user_id,
@@ -317,6 +321,9 @@ class MfaController extends Controller
 
         if ($trustCookie !== null) {
             $response->headers->setCookie($trustCookie);
+        }
+        if ($native && $issuedTrust !== null) {
+            $nativeTrust->deliver($request, $response, $user, $issuedTrust['model'], $issuedTrust['raw_token']);
         }
 
         return $response;

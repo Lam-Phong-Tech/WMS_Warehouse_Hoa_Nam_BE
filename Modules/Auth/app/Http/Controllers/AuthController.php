@@ -24,6 +24,7 @@ use Modules\Auth\Support\LoginPow;
 use Modules\Auth\Support\LoginStepUp;
 use Modules\Auth\Support\LoginThrottle;
 use Modules\Auth\Support\MfaService;
+use Modules\Auth\Support\NativeDeviceTrust;
 use Modules\Auth\Support\RefreshTokenService;
 use Modules\Auth\Support\RefreshTokenTransport;
 use Modules\Auth\Support\TrustedDeviceService;
@@ -76,7 +77,9 @@ class AuthController extends Controller
         $isCookieTransport = $this->tokenTransport->mode($request) === RefreshTokenTransport::COOKIE;
         $backoffEnabled = (bool) config('login_security.backoff.enabled', true);
         $stepUpEnabled = (bool) config('login_security.step_up.enabled', true) && $isCookieTransport;
-        $trustEnabled = (bool) config('login_security.trusted_device.enabled', false) && $isCookieTransport;
+        $nativeTrust = app(NativeDeviceTrust::class);
+        $isNativeTrust = $nativeTrust->enabled($request);
+        $trustEnabled = (bool) config('login_security.trusted_device.enabled', false) && ($isCookieTransport || $isNativeTrust);
         $throttle = app(LoginThrottle::class);
         $stepUpService = app(LoginStepUp::class);
         $trustedDeviceService = app(TrustedDeviceService::class);
@@ -86,7 +89,7 @@ class AuthController extends Controller
             : null;
         $validTrust = $isCookieTransport
             ? $trustedDeviceService->findValid($email, is_string($presentedTrustCookie) ? $presentedTrustCookie : null)
-            : null;
+            : ($isNativeTrust ? $nativeTrust->findValid($request, $email) : null);
         $hasValidTrust = $validTrust !== null;
 
         $stepUpToken = is_string($request->input('step_up_token')) && trim((string) $request->input('step_up_token')) !== ''
@@ -347,7 +350,7 @@ class AuthController extends Controller
             $throttle->registerSuccess($email, $ip);
         }
 
-        $installation = app(InstallationIdentity::class)->resolve($request, $user);
+        $installation = app(InstallationIdentity::class)->resolve($request, $user, preferDeviceHeader: $isNativeTrust);
         $installationId = $validTrust !== null
             ? (string) $validTrust->installation_id
             : $installation['installation_id'];
@@ -380,6 +383,7 @@ class AuthController extends Controller
         }
 
         $trustCookieToAttach = null;
+        $nativeTrustToAttach = null;
         if ($isCookieTransport && $stepUpToken !== null && in_array($stepUpMethod, ['email', 'mfa'], true)) {
             $issuedTrust = $trustedDeviceService->trust($user, $installationId, $request);
             $trustCookieToAttach = $issuedTrust['cookie'];
@@ -398,7 +402,8 @@ class AuthController extends Controller
             if ($validTrust === null) {
                 auth('api')->logout();
                 try {
-                    $deviceChallenge = app(DeviceVerification::class)->issue($user, $installationId, $ip);
+                    $deviceChallenge = app(DeviceVerification::class)->issue($user, $installationId, $ip,
+                        $isNativeTrust ? $nativeTrust->challengeBinding($request) : null);
                 } catch (Throwable) {
                     return $this->respondError(
                         'Không thể gửi mã xác minh qua email lúc này. Vui lòng thử lại sau hoặc liên hệ quản trị viên.',
@@ -428,9 +433,13 @@ class AuthController extends Controller
                 ], 'Thiết bị này chưa được tin cậy. Nhập mã xác minh đã gửi tới email đăng ký.');
             }
 
-            $rotatedRaw = $trustedDeviceService->rotateIfNeeded($validTrust);
+            $rotatedRaw = $trustedDeviceService->rotateIfNeeded($validTrust, $isNativeTrust);
             if ($rotatedRaw !== null) {
-                $trustCookieToAttach = $trustedDeviceService->makeCookieForModel($validTrust, $user->email, $rotatedRaw);
+                if ($isNativeTrust) {
+                    $nativeTrustToAttach = ['model' => $validTrust, 'raw' => $rotatedRaw];
+                } else {
+                    $trustCookieToAttach = $trustedDeviceService->makeCookieForModel($validTrust, $user->email, $rotatedRaw);
+                }
             }
         } elseif ($validTrust !== null) {
             $rotatedRaw = $trustedDeviceService->rotateIfNeeded($validTrust);
@@ -465,6 +474,9 @@ class AuthController extends Controller
 
         if ($trustCookieToAttach !== null) {
             $response->headers->setCookie($trustCookieToAttach);
+        }
+        if ($nativeTrustToAttach !== null) {
+            $nativeTrust->deliver($request, $response, $user, $nativeTrustToAttach['model'], $nativeTrustToAttach['raw']);
         }
 
         $this->auditLogger->log('LOGIN', 'app_user', $user->user_id, $user->user_id, $this->currentRequestId(), result: 'SUCCESS');

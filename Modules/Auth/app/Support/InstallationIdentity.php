@@ -20,7 +20,7 @@ class InstallationIdentity
     /**
      * @return array{installation_id: string, cookie: ?Cookie}
      */
-    public function resolve(Request $request, User $user): array
+    public function resolve(Request $request, User $user, bool $preferDeviceHeader = false): array
     {
         $metadata = [
             'device_id' => $request->header('X-Device-Id'),
@@ -55,7 +55,8 @@ class InstallationIdentity
 
         $cookieUuid = $this->decryptCookieUuid($request);
 
-        $clientDeviceId = $cookieUuid ?? $headerUuid ?? strtolower((string) Str::uuid());
+        $clientDeviceId = ($preferDeviceHeader ? ($headerUuid ?? $cookieUuid) : ($cookieUuid ?? $headerUuid))
+            ?? strtolower((string) Str::uuid());
 
         $existing = DB::table('auth_client_installations')
             ->where('user_id', $user->user_id)
