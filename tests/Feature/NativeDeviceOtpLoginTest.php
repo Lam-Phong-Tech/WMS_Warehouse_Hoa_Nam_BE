@@ -200,6 +200,28 @@ class NativeDeviceOtpLoginTest extends TestCase
         $this->travelBack();
     }
 
+    public function test_password_changed_after_challenge_invalidates_even_the_correct_otp(): void
+    {
+        $u = $this->user();
+        $h = $this->headers();
+        [$t,$c] = $this->challenge($u, $h);
+        $u->forceFill(['password_hash' => Hash::make('changed-isolated-fixture-only')])->save();
+        $this->verify($t, $c, $h)->assertStatus(422)->assertJsonMissingPath('data.access_token');
+        $this->assertSame(0, RefreshToken::where('user_id', $u->user_id)->count());
+    }
+
+    public function test_password_changed_after_challenge_blocks_resend_without_another_email(): void
+    {
+        $u = $this->user();
+        $h = $this->headers();
+        [$t] = $this->challenge($u, $h);
+        $u->forceFill(['password_hash' => Hash::make('changed-isolated-fixture-only')])->save();
+        $this->travel(61)->seconds();
+        $this->postJson('/api/v1/auth/device/resend', ['device_token' => $t], $h)->assertStatus(422);
+        Mail::assertSentCount(1);
+        $this->travelBack();
+    }
+
     public function test_resend_keeps_cooldown_and_invalidates_the_previous_code(): void
     {
         $u = $this->user();

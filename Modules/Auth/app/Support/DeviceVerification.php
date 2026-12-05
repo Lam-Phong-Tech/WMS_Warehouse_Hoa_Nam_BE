@@ -31,6 +31,7 @@ class DeviceVerification
 
         Cache::put($this->cacheKey($deviceToken), [
             'user_id' => (string) $user->user_id,
+            'credential_fingerprint' => hash('sha256', (string) $user->password_hash),
             'installation_id' => $installationId,
             'otp_id' => $issuedOtp['otp_id'],
             'attempts' => 0,
@@ -91,6 +92,16 @@ class DeviceVerification
         }
 
         $otpId = (string) ($payload['otp_id'] ?? '');
+        $initialUser = User::query()->find((string) ($payload['user_id'] ?? ''));
+        if (! $this->credentialCurrent($payload, $initialUser)) {
+            if ($otpId !== '') {
+                $this->otpService->invalidate($otpId);
+            }
+            Cache::forget($key);
+
+            return ['ok' => false, 'user' => null, 'installation_id' => null,
+                'attempts_left' => 0, 'locked' => false, 'expired' => true];
+        }
         $maxAttempts = max(1, (int) config('login_security.device_otp.max_attempts', 5));
         $ttl = max(60, (int) config('login_security.device_otp.challenge_ttl_seconds', 300));
         $valid = $otpId !== '' && $this->otpService->verify($otpId, $code);
@@ -121,7 +132,7 @@ class DeviceVerification
         $this->otpService->consume($otpId);
 
         $user = User::query()->find((string) ($payload['user_id'] ?? ''));
-        if ($user === null || $user->status !== 'ACTIVE') {
+        if (! $this->credentialCurrent($payload, $user)) {
             Cache::forget($key);
 
             return [
@@ -209,7 +220,7 @@ class DeviceVerification
         }
 
         $user = User::query()->find($userId);
-        if ($user === null || $user->status !== 'ACTIVE') {
+        if (! $this->credentialCurrent($payload, $user)) {
             Cache::forget($key);
 
             return [
@@ -235,6 +246,13 @@ class DeviceVerification
             'rate_limited' => false,
             'expired' => false,
         ];
+    }
+
+    private function credentialCurrent(array $payload, ?User $user): bool
+    {
+        return $user !== null && $user->status === 'ACTIVE'
+            && (! array_key_exists('credential_fingerprint', $payload)
+                || hash_equals((string) $payload['credential_fingerprint'], hash('sha256', (string) $user->password_hash)));
     }
 
     private function bindingMatches(array $payload, ?array $binding): bool
