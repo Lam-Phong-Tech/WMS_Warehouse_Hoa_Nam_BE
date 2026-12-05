@@ -5,6 +5,7 @@ namespace Modules\Auth\Http\Controllers;
 use App\Http\Controllers\Controller;
 use App\Support\RateLimitResponse;
 use App\Traits\ApiResponse;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Modules\AuditLog\Services\AuditLogger;
@@ -35,11 +36,15 @@ class DeviceVerificationController extends Controller
             'code' => ['required', 'string', 'max:16'],
         ]);
 
-        $result = $this->deviceVerification->verify(
-            (string) $validated['device_token'],
-            (string) $validated['code'],
-            app(NativeDeviceTrust::class)->challengeBinding($request),
-        );
+        try {
+            $result = $this->deviceVerification->verify(
+                (string) $validated['device_token'],
+                (string) $validated['code'],
+                app(NativeDeviceTrust::class)->challengeBinding($request),
+            );
+        } catch (LockTimeoutException) {
+            return $this->respondError('Phiên xác minh đang được xử lý. Vui lòng thử lại sau.', [], 503, 'DEVICE_VERIFICATION_BUSY');
+        }
 
         if (! $result['ok'] || $result['user'] === null || $result['installation_id'] === null) {
             $this->auditLogger->log(
@@ -138,6 +143,8 @@ class DeviceVerificationController extends Controller
         try {
             $result = $this->deviceVerification->resend((string) $validated['device_token'],
                 app(NativeDeviceTrust::class)->challengeBinding($request));
+        } catch (LockTimeoutException) {
+            return $this->respondError('Phiên xác minh đang được xử lý. Vui lòng thử lại sau.', [], 503, 'DEVICE_VERIFICATION_BUSY');
         } catch (Throwable) {
             return $this->respondError(
                 'Không thể gửi mã xác minh qua email lúc này. Vui lòng thử lại sau hoặc liên hệ quản trị viên.',

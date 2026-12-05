@@ -22,10 +22,10 @@ jobs:
         env:
           POSTGRES_USER: hn_auth_fixture
           POSTGRES_PASSWORD: isolated-otp-fixture-only
-          POSTGRES_DB: hn_native_otp_fixture
+          POSTGRES_DB: hn_native_otp_test
         ports: ['55437:5432']
         options: >-
-          --health-cmd "pg_isready -U hn_auth_fixture -d hn_native_otp_fixture"
+          --health-cmd "pg_isready -U hn_auth_fixture -d hn_native_otp_test"
           --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       APP_ENV: testing
@@ -38,7 +38,7 @@ jobs:
       DB_CONNECTION: ${{ matrix.database }}
       DB_HOST: 127.0.0.1
       DB_PORT: '55437'
-      DB_DATABASE: ${{ matrix.database == 'pgsql' && 'hn_native_otp_fixture' || ':memory:' }}
+      DB_DATABASE: ${{ matrix.database == 'pgsql' && 'hn_native_otp_test' || ':memory:' }}
       DB_USERNAME: hn_auth_fixture
       DB_PASSWORD: isolated-otp-fixture-only
       DB_URL: ''

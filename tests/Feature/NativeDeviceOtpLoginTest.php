@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Support\Security\Totp;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -13,7 +14,6 @@ use Modules\Auth\Models\RefreshToken;
 use Modules\Auth\Models\User;
 use Modules\Auth\Models\UserMfa;
 use Modules\Auth\Support\NativeDeviceTrust;
-use Modules\Auth\Support\Totp;
 use Modules\Auth\Support\TrustedDeviceService;
 use Tests\TestCase;
 use Tests\TestCredentials;
@@ -282,11 +282,11 @@ class NativeDeviceOtpLoginTest extends TestCase
         $this->assertNotSame($old, $new);
         $this->assertStringStartsWith('n1.', $new);
         $service = app(TrustedDeviceService::class);
-        $this->assertNotNull($service->findValidNative($u->email,$old,$h['X-Device-Id']));
-        $this->assertNull($service->findValid($u->email,$new));
+        $this->assertNotNull($service->findValidNative($u->email, $old, $h['X-Device-Id']));
+        $this->assertNull($service->findValid($u->email, $new));
         $this->travel(11)->minutes();
-        $this->assertNull($service->findValidNative($u->email,$old,$h['X-Device-Id']));
-        $this->assertNotNull($service->findValidNative($u->email,$new,$h['X-Device-Id']));
+        $this->assertNull($service->findValidNative($u->email, $old, $h['X-Device-Id']));
+        $this->assertNotNull($service->findValidNative($u->email, $new, $h['X-Device-Id']));
         $this->travelBack();
     }
 }
