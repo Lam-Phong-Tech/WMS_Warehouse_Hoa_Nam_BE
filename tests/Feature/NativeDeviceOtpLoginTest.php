@@ -149,6 +149,19 @@ class NativeDeviceOtpLoginTest extends TestCase
         $this->challenge($this->user(), [...$this->headers(), 'X-Client-Platform' => 'WEB']);
     }
 
+    public function test_legacy_native_resend_without_transport_header_works_but_verification_stays_body_only(): void
+    {
+        $u = $this->user();
+        $h = ['X-WMS-Token-Transport' => 'body'];
+        [$t] = $this->challenge($u, $h);
+        $this->travel(61)->seconds();
+        $this->postJson('/api/v1/auth/device/resend', ['device_token' => $t])->assertOk();
+        $new = Mail::sent(LoginOtpMail::class)->last()->otp;
+        $this->verify($t, $new, [])->assertStatus(422)->assertJsonMissingPath('data.access_token');
+        $this->verify($t, $new, $h)->assertOk();
+        $this->travelBack();
+    }
+
     public function test_otp_cannot_be_consumed_on_a_different_native_device(): void
     {
         $u = $this->user();

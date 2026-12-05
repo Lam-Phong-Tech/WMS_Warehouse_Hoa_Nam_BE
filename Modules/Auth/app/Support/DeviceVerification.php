@@ -180,7 +180,7 @@ class DeviceVerification
         $cooldown = max(1, (int) config('login_security.device_otp.resend_cooldown_seconds', 60));
         $maxPerHour = max(1, (int) config('login_security.device_otp.max_per_hour', 5));
 
-        if (is_array($payload) && ! $this->bindingMatches($payload, $binding)) {
+        if (is_array($payload) && ! $this->resendBindingMatches($payload, $binding)) {
             return ['ok' => false, 'expires_in' => 0, 'retry_after' => 0,
                 'rate_limited' => false, 'expired' => true];
         }
@@ -251,6 +251,19 @@ class DeviceVerification
             'rate_limited' => false,
             'expired' => false,
         ];
+    }
+
+    private function resendBindingMatches(array $payload, ?array $binding): bool
+    {
+        if ($this->bindingMatches($payload, $binding)) {
+            return true;
+        }
+
+        // Older native apps marked login/verify as body but omitted the marker
+        // on resend. Resend issues no session/trust credential. Verification
+        // still requires the original body channel, including after this resend.
+        return ($payload['binding'] ?? null) === ['transport' => RefreshTokenTransport::BODY, 'client_device_id' => null]
+            && $binding === ['transport' => RefreshTokenTransport::COOKIE, 'client_device_id' => null];
     }
 
     private function credentialCurrent(array $payload, ?User $user): bool
