@@ -140,9 +140,9 @@ class DeviceVerificationController extends Controller
             'device_token' => ['required', 'string', 'max:128'],
         ]);
 
+        $binding = app(NativeDeviceTrust::class)->challengeBinding($request);
         try {
-            $result = $this->deviceVerification->resend((string) $validated['device_token'],
-                app(NativeDeviceTrust::class)->challengeBinding($request));
+            $result = $this->deviceVerification->resend((string) $validated['device_token'], $binding);
         } catch (LockTimeoutException) {
             return $this->respondError('Phiên xác minh đang được xử lý. Vui lòng thử lại sau.', [], 503, 'DEVICE_VERIFICATION_BUSY');
         } catch (Throwable) {

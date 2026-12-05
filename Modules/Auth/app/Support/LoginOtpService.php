@@ -2,6 +2,7 @@
 
 namespace Modules\Auth\Support;
 
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Mail;
 use Modules\Auth\Mail\LoginOtpMail;
@@ -51,10 +52,16 @@ class LoginOtpService
 
     public function verify(string $otpId, string $code): bool
     {
+        return DB::transaction(fn () => $this->verifyLocked($otpId, $code));
+    }
+
+    private function verifyLocked(string $otpId, string $code): bool
+    {
         $record = LoginDeviceOtp::query()
             ->whereKey($otpId)
             ->whereNull('consumed_at')
             ->where('expires_at', '>', now())
+            ->lockForUpdate()
             ->first();
 
         if ($record === null) {
@@ -88,6 +95,15 @@ class LoginOtpService
             ->whereKey($otpId)
             ->whereNull('consumed_at')
             ->update(['consumed_at' => now()]);
+    }
+
+    /** The database, not a cache lease, decides which verification may complete. */
+    public function consumeDeviceOnce(string $otpId): bool
+    {
+        return LoginDeviceOtp::query()->whereKey($otpId)->where('purpose', 'DEVICE')
+            ->whereNull('consumed_at')->where('expires_at', '>', now())
+            ->where('attempts', '<', max(1, (int) config('login_security.device_otp.max_attempts', 5)))
+            ->update(['consumed_at' => now()]) === 1;
     }
 
     public function invalidate(string $otpId): void

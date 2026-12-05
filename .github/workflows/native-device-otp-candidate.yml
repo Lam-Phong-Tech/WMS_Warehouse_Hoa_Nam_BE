@@ -64,6 +64,10 @@ jobs:
           test "$APP_ENV" = testing
           mkdir -p candidate-evidence
           printf '%s' "$GITHUB_SHA" > candidate-evidence/source-sha.txt
+          extra=()
+          if [ "$DB_CONNECTION" = pgsql ]; then
+            extra+=(tests/Feature/NativeDeviceOtpConcurrencyTest.php)
+          fi
           php vendor/bin/phpunit \
             tests/Feature/NativeDeviceOtpLoginTest.php \
             tests/Feature/TrustedDeviceLoginTest.php \
@@ -77,6 +81,7 @@ jobs:
             tests/Feature/WwhnSec09HardeningTest.php \
             tests/Unit/DeviceVerificationTest.php \
             tests/Unit/TrustedDeviceServiceTest.php \
+            "${extra[@]}" \
             --log-junit candidate-evidence/auth-${{ matrix.database }}.xml
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()

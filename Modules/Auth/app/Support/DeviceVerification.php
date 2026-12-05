@@ -65,7 +65,7 @@ class DeviceVerification
      */
     public function verify(string $deviceToken, string $code, ?array $binding = null): array
     {
-        return Cache::lock($this->cacheKey($deviceToken).':guard', 10)->block(3,
+        return Cache::lock($this->cacheKey($deviceToken).':guard', 60)->block(3,
             fn () => $this->verifyOnce($deviceToken, $code, $binding));
     }
 
@@ -129,7 +129,12 @@ class DeviceVerification
             ];
         }
 
-        $this->otpService->consume($otpId);
+        if (! $this->otpService->consumeDeviceOnce($otpId)) {
+            Cache::forget($key);
+
+            return ['ok' => false, 'user' => null, 'installation_id' => null,
+                'attempts_left' => 0, 'locked' => false, 'expired' => true];
+        }
 
         $user = User::query()->find((string) ($payload['user_id'] ?? ''));
         if (! $this->credentialCurrent($payload, $user)) {
@@ -163,7 +168,7 @@ class DeviceVerification
      */
     public function resend(string $deviceToken, ?array $binding = null): array
     {
-        return Cache::lock($this->cacheKey($deviceToken).':guard', 10)->block(3,
+        return Cache::lock($this->cacheKey($deviceToken).':guard', 60)->block(3,
             fn () => $this->resendOnce($deviceToken, $binding));
     }
 
