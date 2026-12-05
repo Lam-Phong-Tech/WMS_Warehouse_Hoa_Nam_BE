@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Foundation\Testing\RefreshDatabaseState;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Hash;
@@ -34,6 +35,7 @@ class NativeDeviceOtpConcurrencyTest extends TestCase
         $cache = storage_path('framework/cache/native-otp-race/'.Str::uuid());
         File::makeDirectory($cache.'/locks', 0755, true);
         config(['cache.default' => 'file', 'cache.stores.file.path' => $cache, 'cache.stores.file.lock_path' => $cache.'/locks']);
+        Cache::purge('file');
         Mail::fake();
         $u = User::create(['username' => 'otp_race_'.Str::random(10), 'email' => Str::uuid().'@example.test',
             'display_name' => 'Isolated OTP Race', 'password_hash' => Hash::make(bin2hex(random_bytes(24))),
@@ -83,7 +85,7 @@ class NativeDeviceOtpConcurrencyTest extends TestCase
             }
             $statuses = array_column($results, 'status');
             sort($statuses);
-            $this->assertSame([200, 422], $statuses);
+            $this->assertSame([200, 422], $statuses, json_encode($results, JSON_THROW_ON_ERROR));
             $this->assertCount(1, array_filter($results, fn ($r) => $r['has_access_token'] === true));
             $this->assertSame(1, RefreshToken::where('user_id', $u->user_id)->count());
         } finally {
